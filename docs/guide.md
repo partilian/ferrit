@@ -39,10 +39,10 @@ You need Windows 11, 64-bit. Rights of an administrator are not needed.
 Choose a folder that can stay.
 
 ```
-Invoke-WebRequest https://github.com/partilian/ferrit/releases/download/v0.6.0/ferrit-0.6.0-x86_64-windows.zip -OutFile ferrit.zip
+Invoke-WebRequest https://github.com/partilian/ferrit/releases/download/v0.6.1/ferrit-0.6.1-x86_64-windows.zip -OutFile ferrit.zip
 Get-FileHash ferrit.zip
 Expand-Archive ferrit.zip .
-cd ferrit-0.6.0-x86_64-windows
+cd ferrit-0.6.1-x86_64-windows
 ```
 
 The release page shows the SHA-256 of the file. It has to be the same as the one from
@@ -363,7 +363,9 @@ number of rows that are read at once, and the folder of the Oracle client.
 
 ## About each database
 
-**PostgreSQL** is the one Ferrit is tested with. `COPY` with `STDIN` or `STDOUT` is not supported.
+Ferrit is tested with PostgreSQL 19, MySQL 8.4, MariaDB 11.8 and SQLite. Older versions may differ.
+
+**PostgreSQL:** `COPY` with `STDIN` or `STDOUT` is not supported.
 
 **SQLite** opens files that exist, and does not create new ones. There are no sessions to show.
 
@@ -373,11 +375,10 @@ number of rows that are read at once, and the folder of the Oracle client.
 service, or leave the host empty and enter a name from `tnsnames.ora`. PL/SQL blocks end with a
 line that contains only `/`, as in SQL*Plus.
 
-**MySQL and MariaDB have not been tried on a real server yet.** `DELIMITER` lines work, but you do
-not need them. Of a procedure with several results Ferrit shows the first one. With "Commit after
+**MySQL and MariaDB:** `DELIMITER` lines work, but you do not need them. Of a procedure with several results Ferrit shows the first one. With "Commit after
 every statement" switched off, a query that calls a function which writes is committed at once.
 
-If you try one of these, [say how it went](https://github.com/partilian/ferrit/issues). That
+If you try Oracle or an older version of the others, [say how it went](https://github.com/partilian/ferrit/issues). That
 helps, also when everything works.
 
 ## Where your data is

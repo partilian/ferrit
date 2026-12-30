@@ -78,8 +78,7 @@ It is made for Windows 11.
 2. Start ferrit.exe. WebView2Loader.dll has to stay next to it.
 
 Oracle also needs the 64-bit Oracle Instant Client, see the guide.
-The drivers for Oracle and for MySQL and MariaDB have not been tried on a real
-server yet.
+The driver for Oracle has not been tried on a real server yet.
 
 Ferrit keeps connections, history and tabs in %APPDATA%\io.github.partilian.ferrit
 and %LOCALAPPDATA%\io.github.partilian.ferrit, and saved passwords in Windows

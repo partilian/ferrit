@@ -1,7 +1,6 @@
 //! Talks to a small stand-in that speaks the protocol of MySQL and answers with fixed
 //! texts. It shows that pages, cancelling and transactions fit together; what a real
-//! server says to the statements it cannot show. For that:
-//! `FERRIT_TEST_MYSQL=host:port:user:password cargo test -p ferrit-mysql`
+//! server says to the statements it cannot show; `server.rs` is for that.
 
 use ferrit_driver::{Collect, Column, Driver, Flow, Kind, Row, Session, Sink, Ssl, Target};
 use ferrit_mysql::Mysql;
@@ -232,57 +231,4 @@ fn transactions() {
     let (port, shared) = start();
     connect(port, false, true);
     assert!(shared.log.lock().unwrap().contains(&"SET SESSION TRANSACTION READ ONLY".to_string()));
-}
-
-/// Everything that needs a server that understands SQL.
-#[test]
-fn a_real_server() {
-    let Ok(server) = std::env::var("FERRIT_TEST_MYSQL") else {
-        eprintln!("skipped: FERRIT_TEST_MYSQL is not set");
-        return;
-    };
-    use ferrit_driver::ObjectKind;
-    let parts: Vec<&str> = server.splitn(4, ':').collect();
-    let target = |autocommit, read_only| Target {
-        kind: Kind::Mysql, host: parts[0].into(), port: parts[1].parse().unwrap(), user: parts[2].into(), autocommit, read_only, ..Target::default()
-    };
-    let mut s = Mysql.connect(&target(true, false), parts[3]).unwrap();
-    fn run(s: &mut dyn Session, sql: &str) -> anyhow::Result<Vec<Row>> {
-        let mut sink = Collect::default();
-        s.run(sql, &mut sink)?;
-        Ok(sink.rows)
-    }
-    for sql in ["drop database if exists ferrit_test", "create database ferrit_test", "use ferrit_test",
-        "create table t (id int primary key, name varchar(20) not null, key by_name (name))",
-        "create view v as select id from t", "create procedure p(in a int, out b int) begin set b = a; select 1; end",
-        "create function f(a int) returns int deterministic return a", "create trigger g before insert on t for each row set new.name = upper(new.name)",
-        "insert into t values (1, 'a'), (2, 'b')"] {
-        run(&mut *s, sql).unwrap_or_else(|e| panic!("{sql}: {e}"));
-    }
-    let objects = s.objects("ferrit_test").unwrap();
-    assert_eq!(objects.len(), 6, "{objects:?}");
-    for object in &objects {
-        let ddl = s.ddl("ferrit_test", &object.name, object.kind).unwrap();
-        assert!(ddl.contains("`ferrit_test`.`"), "{ddl}");
-    }
-    assert!(s.table_columns("ferrit_test", "t").unwrap()[0].primary_key);
-    let routine = s.routines("ferrit_test", "p", ObjectKind::Procedure).unwrap().remove(0);
-    assert_eq!(routine.parameters.iter().map(|p| p.direction.as_str()).collect::<Vec<_>>(), ["in", "out"]);
-    for measure in [false, true] {
-        assert!(!s.plan("select * from t join v using (id) where name = 'a'", measure).unwrap().nodes.is_empty());
-    }
-    s.plan("update t set name = 'x' where id = 1", false).unwrap();
-    assert_eq!(run(&mut *s, "select name from t order by id").unwrap()[0][0].as_deref(), Some("A"));
-
-    assert!(s.activity().unwrap().note.is_none());
-
-    let mut manual = Mysql.connect(&target(false, false), parts[3]).unwrap();
-    manual.use_schema("ferrit_test").unwrap();
-    run(&mut *manual, "delete from t").unwrap();
-    assert!(manual.in_transaction());
-    manual.rollback().unwrap();
-    assert_eq!(run(&mut *manual, "select * from t").unwrap().len(), 2);
-    let mut reader = Mysql.connect(&target(true, true), parts[3]).unwrap();
-    assert!(run(&mut *reader, "delete from ferrit_test.t").is_err());
-    run(&mut *s, "drop database ferrit_test").unwrap();
 }

@@ -11,8 +11,8 @@ wait for each other, and the [user guide](https://partilian.github.io/ferrit/gui
 
 The shop in the picture is invented.
 
-This is an early version for Windows. **The drivers for Oracle and for MySQL and
-MariaDB have not been tried on a real server yet.**
+This is an early version for Windows. It is tested with PostgreSQL 19, MySQL 8.4,
+MariaDB 11.8 and SQLite. **The driver for Oracle has not been tried on a real server yet.**
 
 ## Start
 
@@ -236,8 +236,9 @@ to and are skipped without it:
 $env:FERRIT_TEST_PG = 'localhost:5432:postgres:password'; cargo test -p ferrit-postgres
 ```
 
-The driver for MySQL is tested against a small stand-in for the server. One more test
-runs with a real MySQL or MariaDB, where it creates and drops the database `ferrit_test`:
+The driver for MySQL has tests against a small stand-in for the server, and tests that need a
+real MySQL or MariaDB. Use a server you can throw away: they replace databases with names such
+as `ferrit_types` and `ferrit_locks`, and leave them there.
 
 ```powershell
 $env:FERRIT_TEST_MYSQL = 'localhost:3306:root:password'; cargo test -p ferrit-mysql

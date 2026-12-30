@@ -256,7 +256,7 @@ footer .line .round:hover { transform: translateY(-50%) scale(1.05); }
 
   <section class="wrap">
     <h2>One window for the whole database</h2>
-    <p class="beside">Write a query, look at the rows, and stay for the questions that come after. Ferrit works with PostgreSQL and SQLite, and has drivers for Oracle, MySQL and MariaDB that still need a first try on a real server.</p>
+    <p class="beside">Write a query, look at the rows, and stay for the questions that come after. Ferrit works with PostgreSQL, MySQL, MariaDB and SQLite, and has a driver for Oracle that still needs a first try on a real server.</p>
     <div class="list">
       <details name="what" open><summary>Explains itself<span class="plus"></span></summary><div><svg data-icon="tree" viewBox="0 0 44 40" aria-hidden="true"></svg><p>A plan is a tree with the share of every step. Run and measure adds the real rows and times, and marks the steps where the database expected something else.</p></div></details>
       <details name="what"><summary>Shows who waits<span class="plus"></span></summary><div><svg data-icon="clock" viewBox="0 0 44 40" aria-hidden="true"></svg><p>Every session of the server, what it runs, which locks it holds, and who stands in line behind it. Stop one statement, or end the whole session.</p></div></details>
@@ -329,9 +329,9 @@ footer .line .round:hover { transform: translateY(-50%) scale(1.05); }
     <ol class="steps">
       <li>
         <h3>Download and unpack</h3><p>In PowerShell, or with the <a href="https://github.com/partilian/ferrit/releases/latest">zip file</a> from the release page. Choose a folder that can stay.</p>
-        <div class="term code"><pre>Invoke-WebRequest https://github.com/partilian/ferrit/releases/download/v0.6.0/ferrit-0.6.0-x86_64-windows.zip -OutFile ferrit.zip
+        <div class="term code"><pre>Invoke-WebRequest https://github.com/partilian/ferrit/releases/download/v0.6.1/ferrit-0.6.1-x86_64-windows.zip -OutFile ferrit.zip
 Expand-Archive ferrit.zip .
-cd ferrit-0.6.0-x86_64-windows</pre></div>
+cd ferrit-0.6.1-x86_64-windows</pre></div>
       </li>
       <li>
         <h3>Start it</h3><p>No service, no rights of an administrator.</p>
@@ -365,7 +365,7 @@ cd ferrit-0.6.0-x86_64-windows</pre></div>
   <section class="wrap plain">
     <div>
       <h2>Before you rely on it</h2>
-      <p style="margin-top:30px">Ferrit is young and has been tried on one computer, with PostgreSQL and SQLite. The drivers for Oracle, MySQL and MariaDB are written, but nobody has used them on a real server yet. Be the first with a database you can afford to lose.</p>
+      <p style="margin-top:30px">Ferrit is young and has been tried on one computer, with PostgreSQL, MySQL, MariaDB and SQLite. The driver for Oracle is written, but nobody has used it on a real server yet. Be the first with a database you can afford to lose.</p>
       <p>Found something? <a href="https://github.com/partilian/ferrit/issues">Open an issue</a>, and leave out names and data that you do not want to make public.</p>
     </div>
     <div>
@@ -384,7 +384,7 @@ cd ferrit-0.6.0-x86_64-windows</pre></div>
       <a href="guide.html">User guide</a>
       <a href="https://github.com/partilian/ferrit/releases/latest">Latest release</a>
     </div>
-    <div class="last"><span>Free software, GPL 2 or later</span><span>Version 0.6.0</span></div>
+    <div class="last"><span>Free software, GPL 2 or later</span><span>Version 0.6.1</span></div>
   </div>
   <svg id="end" aria-hidden="true"></svg>
 </footer>

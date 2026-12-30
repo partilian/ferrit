@@ -56,14 +56,17 @@ fn step_of(step: &str) -> Node {
 
 /// Reads the JSON of MySQL and MariaDB. Both nest the steps, but under other names, so
 /// this shows what is there: objects are steps and everything else describes them.
-pub fn from_json(text: &str) -> Result<Vec<Node>> {
+pub fn from_json(text: &str) -> Result<(Vec<Node>, Vec<(String, String)>)> {
     let value: Value = serde_json::from_str(text).context("the plan is not readable")?;
     let object = value.as_object().context("the plan is not readable")?;
-    Ok(steps(object).0)
+    let (nodes, notes) = steps(object);
+    // Such as the time for finding the plan
+    Ok((nodes, notes))
 }
 
 fn title(name: &str) -> String {
-    let text = name.replace('_', " ");
+    // MariaDB begins the names of measured values like this
+    let text = name.strip_prefix("r_").map_or(name.to_string(), |name| format!("actual_{name}")).replace('_', " ");
     let mut letters = text.chars();
     letters.next().map(|c| c.to_uppercase().chain(letters).collect()).unwrap_or_default()
 }
@@ -86,8 +89,10 @@ fn steps(object: &Map<String, Value>) -> (Vec<Node>, Vec<(String, String)>) {
     let mut notes = Vec::new();
     for (name, value) in object {
         match value {
-            Value::Object(inner) if name == "cost_info" => {
-                notes.extend(inner.iter().map(|(name, value)| (title(name), plain(value))));
+            // They describe the step around them and are none themselves
+            Value::Object(inner) if matches!(name.as_str(), "cost_info" | "r_engine_stats" | "query_optimization") => {
+                let of = if name == "query_optimization" { "Optimization, " } else { "" };
+                notes.extend(inner.iter().map(|(name, value)| (format!("{of}{}", title(name)), plain(value))));
             }
             Value::Object(inner) => nodes.push(node(name, inner)),
             Value::Array(list) if list.iter().any(Value::is_object) => {
@@ -96,7 +101,8 @@ fn steps(object: &Map<String, Value>) -> (Vec<Node>, Vec<(String, String)>) {
                     (nodes, notes) if notes.is_empty() => nodes,
                     _ => vec![node(name, inner)],
                 });
-                nodes.push(Node { title: title(name), children: children.collect(), ..Node::default() });
+                let children: Vec<Node> = children.collect();
+                nodes.push(Node { title: title(name), cost: sum(&children, |n| n.cost), ms: sum(&children, |n| n.ms), children, ..Node::default() });
             }
             other => notes.push((title(name), plain(other))),
         }
@@ -104,11 +110,30 @@ fn steps(object: &Map<String, Value>) -> (Vec<Node>, Vec<(String, String)>) {
     (nodes, notes)
 }
 
+fn sum(nodes: &[Node], value: impl Fn(&Node) -> Option<f64>) -> Option<f64> {
+    nodes.iter().filter_map(value).reduce(|a, b| a + b)
+}
+
+/// What a step takes alone, together with the steps below it.
+fn whole(own: Option<f64>, below: Option<f64>) -> Option<f64> {
+    match (own, below) {
+        (None, None) => None,
+        (own, below) => Some(own.unwrap_or(0.0) + below.unwrap_or(0.0)),
+    }
+}
+
 fn node(name: &str, object: &Map<String, Value>) -> Node {
     let (children, notes) = steps(object);
     let get = |name: &str| object.get(name).and_then(number);
     let costs = object.get("cost_info").and_then(Value::as_object);
     let cost = |name: &str| costs.and_then(|c| c.get(name)).and_then(number);
+    let own_cost = get("cost").or_else(|| cost("read_cost").map(|read| read + cost("eval_cost").unwrap_or(0.0)));
+    // Only a query as a whole has numbers that include everything below
+    let (cost, ms_below) = if name == "query_block" {
+        (own_cost.or_else(|| cost("query_cost")).or_else(|| sum(&children, |n| n.cost)), None)
+    } else {
+        (whole(own_cost, sum(&children, |n| n.cost)), sum(&children, |n| n.ms))
+    };
     let loops = get("r_loops");
     let time = match (get("r_table_time_ms"), get("r_other_time_ms")) {
         (None, None) => get("r_total_time_ms"),
@@ -133,9 +158,9 @@ fn node(name: &str, object: &Map<String, Value>) -> Node {
     Node {
         title,
         rows: get("rows").or_else(|| get("rows_produced_per_join")).map(|rows| rows * loops.unwrap_or(1.0)),
-        cost: get("cost").or_else(|| cost("prefix_cost")).or_else(|| cost("query_cost")),
+        cost,
         actual_rows: get("r_rows").map(|rows| rows * loops.unwrap_or(1.0)),
-        ms: time,
+        ms: whole(time, ms_below),
         notes,
         children,
     }
@@ -166,9 +191,9 @@ mod tests {
     fn json_of_mysql() {
         let text = r#"{"query_block": {"select_id": 1, "cost_info": {"query_cost": "2.40"}, "ordering_operation": {"using_filesort": true,
             "nested_loop": [{"table": {"table_name": "a", "access_type": "ALL", "rows_examined_per_scan": 4, "rows_produced_per_join": 4,
-            "cost_info": {"prefix_cost": "0.65"}, "used_columns": ["id", "x"]}},
+            "cost_info": {"read_cost": "0.25", "eval_cost": "0.40", "prefix_cost": "0.65"}, "used_columns": ["id", "x"]}},
             {"table": {"table_name": "b", "access_type": "eq_ref", "key": "PRIMARY", "attached_condition": "(b.x > 1)"}}]}}}"#;
-        let nodes = from_json(text).unwrap();
+        let (nodes, _) = from_json(text).unwrap();
         assert_eq!((nodes[0].title.as_str(), nodes[0].cost), ("Query block", Some(2.4)));
         let tables = &nodes[0].children[0].children[0].children;
         assert_eq!(tables.iter().map(|t| t.title.as_str()).collect::<Vec<_>>(), ["Full scan on a", "Index lookup on b using PRIMARY"]);
@@ -179,10 +204,14 @@ mod tests {
     #[test]
     fn json_of_mariadb() {
         let text = r#"{"query_block": {"select_id": 1, "r_loops": 1, "r_total_time_ms": 0.5, "nested_loop": [{"table": {"table_name": "t",
-            "access_type": "ALL", "r_loops": 2, "rows": 100, "r_rows": 50, "r_table_time_ms": 0.2, "r_other_time_ms": 0.1, "filtered": 100}}]}}"#;
-        let nodes = from_json(text).unwrap();
+            "access_type": "ALL", "r_loops": 2, "rows": 100, "r_rows": 50, "r_table_time_ms": 0.2, "r_other_time_ms": 0.1, "filtered": 100, "r_engine_stats": {"r_pages_accessed": 3}}}]}, "query_optimization": {"r_total_time_ms": 0.1}}"#;
+        let (nodes, _) = from_json(text).unwrap();
         let table = &nodes[0].children[0].children[0];
         assert_eq!((nodes[0].ms, table.rows, table.actual_rows), (Some(0.5), Some(200.0), Some(100.0)));
+        // The loop has no time of its own, only that of its table
+        assert_eq!(nodes[0].children[0].ms, table.ms);
+        assert!(table.children.is_empty() && table.notes.contains(&("Actual pages accessed".into(), "3".into())));
+        assert!(nodes.len() == 1);
         assert!((table.ms.unwrap() - 0.3).abs() < 1e-9);
     }
 }

@@ -272,8 +272,8 @@ impl Open {
         let sql = format!("SHOW CREATE {what} {}.{}", quote(schema), quote(name));
         let rows: Vec<mysql::Row> = self.db.query(sql).map_err(explain)?;
         let row = rows.into_iter().next().context("the object does not exist any more")?;
-        // Procedures, functions and triggers have their SQL mode before the text
-        let at = if matches!(what, "PROCEDURE" | "FUNCTION" | "TRIGGER") { 2 } else { 1 };
+        // Procedures and functions have their SQL mode before the text
+        let at = if matches!(what, "PROCEDURE" | "FUNCTION") { 2 } else { 1 };
         let text = row.unwrap_raw().into_iter().nth(at).flatten().and_then(plain);
         let text = text.context("the user has no right to see how the object was created")?;
         Ok(qualify(&text, what, schema, name))
@@ -296,7 +296,8 @@ impl Open {
         }
         let start = if measure && maria { "ANALYZE" } else { "EXPLAIN" };
         let text = self.single(format!("{start} FORMAT=JSON {sql}"))?;
-        Ok(Plan { nodes: plan::from_json(&text)?, text, measured: measure, notes: Vec::new() })
+        let (nodes, notes) = plan::from_json(&text)?;
+        Ok(Plan { nodes, text, measured: measure, notes })
     }
 }
 
@@ -306,7 +307,11 @@ fn qualify(text: &str, what: &str, schema: &str, name: &str) -> String {
 
 impl Session for Open {
     fn server(&self) -> String {
-        if self.version.contains("MariaDB") { self.version.replace("-MariaDB", " MariaDB") } else { format!("MySQL {}", self.version) }
+        // Such as 11.8.10-MariaDB-ubu2404
+        match self.version.split_once("-MariaDB") {
+            Some((number, _)) => format!("MariaDB {number}"),
+            None => format!("MySQL {}", self.version),
+        }
     }
 
     fn run(&mut self, sql: &str, sink: &mut dyn Sink) -> Result<Done> {
@@ -440,13 +445,29 @@ impl Session for Open {
             }
             ObjectKind::Package => bail!("MySQL has no packages"),
         };
-        let mut text = format!("{};\n", self.create(what, &schema, name)?);
+        // The server leaves out the schema in the text of a view while it is the current one
+        let current = if kind == ObjectKind::View { self.value("SELECT DATABASE()")?.filter(|current| *current == schema) } else { None };
+        if current.is_some() {
+            self.batch("USE information_schema")?;
+        }
+        let created = self.create(what, &schema, name);
+        if let Some(current) = current {
+            self.batch(&format!("USE {}", quote(&current)))?;
+        }
+        let mut text = format!("{};\n", created?);
         if kind == ObjectKind::Table {
-            let sql = "SELECT trigger_name FROM information_schema.triggers
-                       WHERE event_object_schema = ? AND event_object_table = ? ORDER BY action_order, trigger_name";
-            let triggers = self.rows(sql, &[&schema, name])?;
-            for trigger in triggers.into_iter().filter_map(|row| row.into_iter().next().flatten()) {
-                text.push_str(&format!("\n{};\n", self.create("TRIGGER", &schema, &trigger)?));
+            // SHOW CREATE TRIGGER has the text as somebody has typed it, without the schema
+            let sql = "SELECT trigger_name, action_timing, event_manipulation, action_statement, definer FROM information_schema.triggers
+                       WHERE event_object_schema = ? AND event_object_table = ? ORDER BY event_manipulation, action_timing, action_order";
+            for row in self.rows(sql, &[&schema, name])? {
+                let mut values = row.into_iter().map(Option::unwrap_or_default);
+                let mut next = || values.next().unwrap_or_default();
+                let (trigger, timing, event, body, definer) = (next(), next(), next(), next(), next());
+                let definer = definer.rsplit_once('@').map(|(user, host)| format!("DEFINER={}@{} ", quote(user), quote(host)));
+                text.push_str(&format!(
+                    "\nCREATE {}TRIGGER {}.{} {timing} {event} ON {}.{} FOR EACH ROW {body};\n",
+                    definer.unwrap_or_default(), quote(&schema), quote(&trigger), quote(&schema), quote(name)
+                ));
             }
         }
         Ok(text)
@@ -473,6 +494,11 @@ impl Session for Open {
     }
 
     fn activity(&mut self) -> Result<Activity> {
+        // Before the sessions: then whoever waits has its statement in the list already.
+        // Both need rights that not every user has, and not every version has both
+        let started = "SELECT trx_mysql_thread_id, TIMESTAMPDIFF(SECOND, trx_started, NOW()) FROM information_schema.innodb_trx";
+        let waits = "SELECT waiting_pid, blocking_pid, locked_table, waiting_lock_mode, blocking_lock_mode FROM sys.innodb_lock_waits";
+        let (started, waits) = (self.rows(started, &[]), self.rows(waits, &[]));
         let sql = "SELECT id, user, host, db, command, time, state, info FROM information_schema.processlist
                    WHERE id <> CONNECTION_ID() ORDER BY id";
         let mut sessions = Vec::new();
@@ -492,10 +518,6 @@ impl Session for Open {
                 ..Peer::default()
             });
         }
-        // Both need rights that not every user has, and not every version has both
-        let started = "SELECT trx_mysql_thread_id, TIMESTAMPDIFF(SECOND, trx_started, NOW()) FROM information_schema.innodb_trx";
-        let waits = "SELECT waiting_pid, blocking_pid, locked_table, waiting_lock_mode, blocking_lock_mode FROM sys.innodb_lock_waits";
-        let (started, waits) = (self.rows(started, &[]), self.rows(waits, &[]));
         let note = match (&started, &waits) {
             (Err(error), _) | (_, Err(error)) => Some(format!("Who waits for whom is not known: {error}")),
             _ => None,
@@ -513,7 +535,8 @@ impl Session for Open {
                 if !peer.locks.contains(&lock) {
                     peer.locks.push(lock);
                 }
-                if !granted && !peer.blocked_by.contains(&text(&row[1])) {
+                // It may have got the lock in the meantime
+                if !granted && peer.active && !peer.blocked_by.contains(&text(&row[1])) {
                     peer.blocked_by.push(text(&row[1]));
                 }
             }
