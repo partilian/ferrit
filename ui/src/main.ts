@@ -3,7 +3,7 @@ import type { EditorState } from '@codemirror/state'
 import { type Answer, type Column, type Connection, type EditTarget, type Kind, type Plan, type Row, type Settings, type Statement, type Table, api } from './api'
 import { $, confirm, dialog, el } from './dom'
 import { type Catalog, Editor } from './editor'
-import { type Changes, count, note, obstacle, statements } from './edits'
+import { type Edits, copyOf, count, emptyEdits, forget, lost, note, obstacle, remove as removeRows, steps } from './edits'
 import { askExport, askPassword, confirmEdits, confirmRisks, editConnection, editSettings, editValue } from './forms'
 import { format } from './format'
 import { Grid } from './grid'
@@ -34,12 +34,12 @@ interface Sheet {
   view: View
   /** The statement the rows are from. */
   source: string
-  /** New values that are not saved yet. */
-  changes: Changes
+  /** New values, new rows and rows to delete that are not saved yet. */
+  edits: Edits
   /** The table behind the rows, or why they cannot be changed. Asked for with the first change. */
   target: Promise<EditTarget | string> | null
-  /** Old values of what was saved but not committed, for a rollback. */
-  saved: { row: Row; old: Row }[]
+  /** The rows and their old values before what was saved but not committed, for a rollback. */
+  before: { rows: Row[]; old: Map<Row, Row> } | null
   more: boolean
   loading: boolean
   busy: boolean
@@ -76,6 +76,8 @@ const grid = new Grid($('result'), () => void loadMore(), {
   sort: column => { if (desk) setView({ sort: nextSort(desk.sheet.view.sort, column) }) },
   menu: (e, column, row) => cellMenu(e, column, row),
   open: (row, column) => void openValue(row, column),
+  add: () => void addRow(),
+  remove: rows => void deleteRows(rows),
 })
 const tree = new Tree($('tree'), {
   session: id => desks.get(id)?.session,
@@ -140,7 +142,7 @@ const storeKey = (id: number) => `sheets-${id}`
 
 function newSheet(kind: Connection['target']['kind'], title: string, text = ''): Sheet {
   return {
-    title, editor: editor.create(text, kind), page: null, session: null, schema: null, columns: [], rows: [], view: emptyView(), source: '', changes: new Map(), target: null, saved: [], more: false, loading: false,
+    title, editor: editor.create(text, kind), page: null, session: null, schema: null, columns: [], rows: [], view: emptyView(), source: '', edits: emptyEdits(), target: null, before: null, more: false, loading: false,
     busy: false, stop: false, transaction: false, status: '', messages: [], plan: null, tab: 'result',
   }
 }
@@ -367,7 +369,7 @@ function draw() {
 
 function drawResult() {
   const sheet = desk?.sheet
-  if (sheet?.columns.length) grid.show(sheet.columns, sheet.rows, sheet.view, sheet.changes)
+  if (sheet?.columns.length) grid.show(sheet.columns, sheet.rows, sheet.view, sheet.edits)
   else {
     grid.show([], [])
     $('result').replaceChildren(el('p', { className: 'empty' }, desk ? 'Rows of a query appear here.' : 'Connect to a database on the left, then run a query.'))
@@ -384,7 +386,8 @@ function setView(change: Partial<View>) {
   const sheet = desk?.sheet
   if (!sheet?.columns.length) return
   Object.assign(sheet.view, change)
-  grid.show(sheet.columns, sheet.rows, sheet.view, sheet.changes)
+  // Without a change it is only drawn anew, and stays where it is
+  grid.show(sheet.columns, sheet.rows, sheet.view, sheet.edits, !Object.keys(change).length)
   drawView()
 }
 
@@ -392,7 +395,7 @@ function setView(change: Partial<View>) {
 function drawView() {
   const sheet = desk?.sheet
   const rows = tab === 'result' && !!sheet?.columns.length
-  $('filter').hidden = !rows
+  $('filter').hidden = $('add-row').hidden = !rows
   const bar = $('view-bar')
   drawEdits(rows ? sheet : undefined)
   bar.hidden = !rows || !isActive(sheet.view)
@@ -410,7 +413,7 @@ function drawView() {
 
 // ---- Changing values
 
-const value = (sheet: Sheet, row: Row, column: number) => { const cells = sheet.changes.get(row); return cells?.has(column) ? cells.get(column)! : row[column] }
+const value = (sheet: Sheet, row: Row, column: number) => { const cells = sheet.edits.changes.get(row); return cells?.has(column) ? cells.get(column)! : row[column] }
 
 function editTarget(target: Desk, sheet: Sheet): Promise<EditTarget | string> {
   return sheet.target ??= (async () => {
@@ -427,11 +430,12 @@ function editTarget(target: Desk, sheet: Sheet): Promise<EditTarget | string> {
 async function changeable(target: Desk, sheet: Sheet, row: Row, column: number): Promise<EditTarget | string> {
   if (sheet.session === null) return 'The connection is closed.'
   const found = await editTarget(target, sheet)
-  return typeof found === 'string' ? found : obstacle(found, sheet.columns, row, column, target.connection.target.kind) ?? found
+  if (sheet.edits.removed.has(row)) return 'The row is going to be deleted.'
+  return typeof found === 'string' ? found : obstacle(found, sheet.columns, row, column, target.connection.target.kind, sheet.edits.added.includes(row)) ?? found
 }
 
 function setValue(sheet: Sheet, row: Row, column: number, next: string | null) {
-  note(sheet.changes, row, column, next)
+  note(sheet.edits, row, column, next)
   if (desk?.sheet === sheet) { grid.redraw(); drawView() }
 }
 
@@ -462,45 +466,94 @@ async function setNull(row: Row, column: number) {
   setValue(sheet, row, column, null)
 }
 
+/** Adds an empty row, or a copy of one. */
+async function addRow(from?: Row) {
+  const target = desk
+  const sheet = desk?.sheet
+  if (!target || !sheet?.columns.length || sheet.busy) return
+  const { columns } = sheet
+  const found = sheet.session === null ? 'The connection is closed.' : await editTarget(target, sheet)
+  if (!shown(target, sheet) || sheet.columns !== columns || sheet.busy) return
+  if (typeof found === 'string') return failure('Cannot add a row', found)
+  grid.finishEdit()
+  const row: Row = columns.map(() => null)
+  const kind = target.connection.target.kind
+  sheet.edits.added.unshift(row)
+  if (from) {
+    // What a new row leaves to its defaults, its copy does too
+    const set = sheet.edits.added.includes(from) ? sheet.edits.changes.get(from) ?? new Map() : null
+    for (const [column, next] of copyOf(found, columns, from, i => value(sheet, from, i), kind)) if (!set || set.has(column)) note(sheet.edits, row, column, next)
+  }
+  const settable = columns.findIndex((_, i) => !obstacle(found, columns, row, i, kind, true))
+  // The key often comes from the database, so begin behind it
+  const first = columns.findIndex((_, i) => !found.columns[i]?.primary_key && !obstacle(found, columns, row, i, kind, true))
+  grid.showNew(Math.max(first < 0 ? settable : first, 0))
+  drawView()
+}
+
+async function deleteRows(rows: Row[]) {
+  const target = desk
+  const sheet = desk?.sheet
+  if (!target || !sheet || sheet.busy || !rows.length) return
+  const { columns } = sheet
+  const found = sheet.session === null ? 'The connection is closed.' : await editTarget(target, sheet)
+  if (!shown(target, sheet) || sheet.columns !== columns || sheet.busy) return
+  const reason = typeof found === 'string' ? found : rows.filter(row => !sheet.edits.added.includes(row)).map(row => lost(found, row)).find(Boolean)
+  if (reason) return failure(rows.length === 1 ? 'Cannot delete the row' : 'Cannot delete the rows', reason)
+  grid.finishEdit()
+  removeRows(sheet.edits, rows)
+  grid.show(columns, sheet.rows, sheet.view, sheet.edits, true)
+  drawView()
+}
+
 function drawEdits(sheet?: Sheet) {
   const bar = $('edit-bar')
-  const changes = sheet ? count(sheet.changes) : 0
-  bar.hidden = !changes
-  if (!sheet || !changes) return
-  bar.replaceChildren(el('span', { role: 'status', className: 'warn' }, `${plural(changes, 'change')} in ${plural(sheet.changes.size, 'row')}, not saved`),
+  const n = sheet && count(sheet.edits)
+  bar.hidden = !n?.all
+  if (!sheet || !n?.all) return
+  const what = [...(n.values ? [`${plural(n.values, 'change')} in ${plural(n.rows, 'row')}`] : []), ...(n.added ? [plural(n.added, 'new row')] : []), ...(n.removed ? [`${plural(n.removed, 'row')} to delete`] : [])]
+  bar.replaceChildren(el('span', { role: 'status', className: 'warn' }, `${what.join(', ')}, not saved`),
     el('button', { type: 'button', className: 'main', disabled: sheet.busy, onclick: () => void saveChanges() }, 'Review and save'),
-    el('button', { type: 'button', disabled: sheet.busy, onclick: () => { grid.finishEdit(false); sheet.changes.clear(); grid.redraw(); drawView() } }, 'Discard'))
+    el('button', { type: 'button', disabled: sheet.busy, onclick: () => { grid.finishEdit(false); sheet.edits = emptyEdits(); setView({}) } }, 'Discard'))
 }
 
 async function saveChanges() {
   const target = desk
   const sheet = desk?.sheet
-  if (!target || !sheet || sheet.busy || !sheet.changes.size) return
+  if (!target || !sheet || sheet.busy || !count(sheet.edits).all) return
   grid.finishEdit()
   const found = await editTarget(target, sheet)
   if (typeof found === 'string') return failure('Cannot save', found)
   const { connection } = target
-  const edits = statements(found, sheet.columns, sheet.changes, connection.target.kind)
-  const { rows, changes } = sheet
-  if (!edits.length || !await confirmEdits(connection, edits, connection.target.autocommit && !sheet.transaction)) return
-  if (sheet.busy || sheet.rows !== rows) return failure('Nothing was saved', 'The result has changed in the meantime.')
+  const { rows, edits } = sheet
+  const plan = steps(found, sheet.columns, edits, connection.target.kind)
+  if (!plan.length || !await confirmEdits(connection, plan, connection.target.autocommit && !sheet.transaction)) return
+  if (sheet.busy || sheet.rows !== rows || sheet.edits !== edits) return failure('Nothing was saved', 'The result has changed in the meantime.')
   const open = sheet.more
   sheet.more = false
   await whileBusy(target, sheet, 'Saving', async () => {
     try {
-      const done = await api.saveRows(sheet.session!, edits.map(({ update, read }) => ({ update, read })))
-      edits.forEach(({ row, columns }, i) => {
-        const old = [...row]
+      const done = await api.saveRows(sheet.session!, plan.map(({ sql, read }) => ({ sql, read })))
+      if (done.in_transaction) sheet.before ??= { rows: [...rows], old: new Map() }
+      const fresh: Row[] = []
+      plan.forEach(({ kind, row, columns }, i) => {
+        if (kind === 'delete') return
+        if (done.in_transaction && kind === 'update' && !sheet.before!.old.has(row)) sheet.before!.old.set(row, [...row])
         // The database may have made something else of a value
-        const fresh = done.rows[i]
-        if (fresh) columns.forEach((column, n) => { row[column] = fresh[n] })
-        else for (const [column, next] of changes.get(row)!) row[column] = next
-        if (done.in_transaction) sheet.saved.push({ row, old })
+        const values = done.rows[i]
+        if (values) columns.forEach((column, n) => { row[column] = values[n] })
+        else for (const [column, next] of edits.changes.get(row) ?? []) row[column] = next
+        if (kind === 'insert') fresh.push(row)
       })
-      changes.clear()
+      // The same list, because others remember it
+      const rest = rows.filter(row => !edits.removed.has(row))
+      rows.length = 0
+      for (const row of fresh) rows.push(row)
+      for (const row of rest) rows.push(row)
+      sheet.edits = emptyEdits()
       sheet.transaction = done.in_transaction
-      sheet.status = `Saved ${plural(edits.length, 'row')}.`
-      log(sheet, `Saved ${plural(edits.length, 'row')}${done.in_transaction ? ', not committed yet' : ''}.`, edits.map(e => `${e.update};`).join(' '))
+      sheet.status = `Saved ${plural(plan.length, 'row')}.`
+      log(sheet, `Saved ${plural(plan.length, 'row')}${done.in_transaction ? ', not committed yet' : ''}.`, plan.map(s => `${s.sql};`).join(' '))
     } catch (error) {
       sheet.status = 'Nothing was saved.'
       log(sheet, String(error), '', true)
@@ -516,15 +569,24 @@ async function saveChanges() {
 
 /** After the end of a transaction: the table shows again what the database has. */
 function settle(sheet: Sheet, undone: boolean) {
-  // Backwards, because a row may have been saved more than once
-  if (undone) for (const { row, old } of sheet.saved.reverse()) old.forEach((value, i) => { row[i] = value })
-  sheet.saved = []
+  const { before, rows } = sheet
+  if (undone && before) {
+    for (const [row, old] of before.old) old.forEach((value, i) => { row[i] = value })
+    rows.length = 0
+    for (const row of before.rows) rows.push(row)
+    // Changes of rows that are gone again
+    const left = new Set(rows)
+    for (const row of [...sheet.edits.changes.keys(), ...sheet.edits.removed]) {
+      if (!left.has(row) && !sheet.edits.added.includes(row)) { sheet.edits.changes.delete(row); sheet.edits.removed.delete(row) }
+    }
+  }
+  sheet.before = null
 }
 
 /** Asks before changes in the table are lost. */
 async function mayLose(sheets: Sheet[], what: string, action: string): Promise<boolean> {
   grid.finishEdit()
-  const all = sheets.reduce((sum, sheet) => sum + count(sheet.changes), 0)
+  const all = sheets.reduce((sum, sheet) => sum + count(sheet.edits).all, 0)
   return !all || confirm('Changes are not saved', `${plural(all, 'change')} in the table ${all === 1 ? 'is' : 'are'} not saved. ${what}`, action)
 }
 
@@ -549,6 +611,7 @@ function cellMenu(e: MouseEvent, column: number, row: Row | null) {
   ]
   if (!row) return openMenu(e, [...sorting, null, ['Copy name', () => void copyText(columns[column].name)]])
   const cells = grid.selection()
+  const chosen = grid.selectedRows()
   const cellValue = value(sheet, row, column)
   const only = (not: boolean) => setView({ only: addOnly(view.only, { column, value: row[column], not }) })
   const plain = (value: string | null) => { const text = value ?? ''; return /[\t\n\r"]/.test(text) ? `"${text.replaceAll('"', '""')}"` : text }
@@ -565,7 +628,9 @@ function cellMenu(e: MouseEvent, column: number, row: Row | null) {
     ['Copy as INSERT', copyInserts],
     null, ['Only rows with this value', () => only(false)], ['Without this value', () => only(true)],
     null, ['Edit value', () => void openValue(row, column)], ['Edit in a window', () => void openValue(row, column, true)], ['Set to NULL', () => void setNull(row, column)],
-    ...(sheet.changes.get(row)?.has(column) ? [['Undo this change', () => setValue(sheet, row, column, row[column])] as Entry] : []),
+    ...(sheet.edits.changes.get(row)?.has(column) ? [['Undo this change', () => { forget(sheet.edits, row, column); setView({}) }] as Entry] : []),
+    null, ['Add row', () => void addRow()], ['Duplicate row', () => void addRow(row)],
+    [chosen.length > 0 && chosen.every(r => sheet.edits.removed.has(r)) ? 'Do not delete' : chosen.length > 1 ? `Delete ${number(chosen.length)} rows` : 'Delete row', () => void deleteRows(chosen)],
     null, ...sorting, null, ['Show value', () => grid.showValue(columns[column].name, cellValue)],
   ])
 }
@@ -620,7 +685,7 @@ function showTab(next: Tab) {
     $(button.dataset.tab!).hidden = button.dataset.tab !== tab
   }
   if (tab === 'history') void loadHistory()
-  if (tab === 'result' && desk?.sheet.columns.length) grid.show(desk.sheet.columns, desk.sheet.rows, desk.sheet.view, desk.sheet.changes, true)
+  if (tab === 'result' && desk?.sheet.columns.length) grid.show(desk.sheet.columns, desk.sheet.rows, desk.sheet.view, desk.sheet.edits, true)
   drawView()
 }
 
@@ -810,7 +875,7 @@ async function runAll(target: Desk, sheet: Sheet, statements: Statement[], inEdi
         // Printed lines are the only result of a block
         if (answer.output.length && !answer.columns.length) next = 'messages'
         if (answer.columns.length) {
-          Object.assign(sheet, { columns: answer.columns, rows: answer.rows, more: answer.more, view: emptyView(), source: statement.sql, changes: new Map(), target: null, saved: [] })
+          Object.assign(sheet, { columns: answer.columns, rows: answer.rows, more: answer.more, view: emptyView(), source: statement.sql, edits: emptyEdits(), target: null, before: null })
           next = 'result'
         } else {
           sheet.more = false
@@ -958,8 +1023,9 @@ async function exportResult() {
   if (!target || !sheet?.columns.length || sheet.busy || sheet.loading || sheet.session === null) return
   const { columns, rows } = sheet
   const text = sheet.more ? `All rows of the query go into the file, also those after the ${plural(rows.length, 'row')} you see.` : `${plural(rows.length, 'row')} go into the file.`
+  const unsaved = count(sheet.edits).all ? ' Changes that are not saved are not in it.' : ''
   const all = isActive(sheet.view) ? `${text} The sort and filter of the table do not apply to it.` : text
-  const choice = await askExport(target.connection.name.replace(/[\\/:*?"<>|]/g, '_'), all)
+  const choice = await askExport(target.connection.name.replace(/[\\/:*?"<>|]/g, '_'), all + unsaved)
   if (!choice) return
   if (sheet.busy || sheet.rows !== rows) return failure('Nothing was exported', 'The result has changed in the meantime. Export it again.')
   const more = sheet.more
@@ -1062,6 +1128,7 @@ $('side-sessions').addEventListener('click', () => openSessions())
 $('side-compare').addEventListener('click', () => openCompare())
 $('side-snippets').addEventListener('click', () => void openSnippets())
 $('side-history').addEventListener('click', () => { workSheet(); showTab('history'); $('history-text').focus() })
+$('add-row').addEventListener('click', () => void addRow())
 const filter = $<HTMLInputElement>('filter')
 filter.addEventListener('input', () => later(() => setView({ text: filter.value })))
 filter.addEventListener('keydown', e => { if (e.key === 'Escape') { filter.value = ''; setView({ text: '' }) } })

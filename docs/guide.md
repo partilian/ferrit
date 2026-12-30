@@ -12,6 +12,7 @@ do. The shop on the screens is invented.
 - [Write and run SQL](#write-and-run-sql)
 - [Work with the result](#work-with-the-result)
 - [Change values](#change-values)
+- [Add and delete rows](#add-and-delete-rows)
 - [Export](#export)
 - [Transactions](#transactions)
 - [Protection against mistakes](#protection-against-mistakes)
@@ -38,10 +39,10 @@ You need Windows 11, 64-bit. Rights of an administrator are not needed.
 Choose a folder that can stay.
 
 ```
-Invoke-WebRequest https://github.com/partilian/ferrit/releases/download/v0.5.0/ferrit-0.5.0-x86_64-windows.zip -OutFile ferrit.zip
+Invoke-WebRequest https://github.com/partilian/ferrit/releases/download/v0.6.0/ferrit-0.6.0-x86_64-windows.zip -OutFile ferrit.zip
 Get-FileHash ferrit.zip
 Expand-Archive ferrit.zip .
-cd ferrit-0.5.0-x86_64-windows
+cd ferrit-0.6.0-x86_64-windows
 ```
 
 The release page shows the SHA-256 of the file. It has to be the same as the one from
@@ -168,6 +169,32 @@ change". With the keyboard, `Enter` or `F2` opens a cell and `Tab` goes to the n
 one table, and the primary key has to be in the result. `SELECT *` from a table with a primary key
 always works. Views, joins, computed columns and binary values cannot be changed here, and
 neither can rows of Oracle yet.
+
+## Add and delete rows
+
+**A new row:** click on the plus sign above the table, or press `Insert`. It stands at the top, in
+green. Fill in what you know. Where it says "default", the database decides, which is what you
+want for most numbers in a primary key. "Duplicate row" in the menu of the right mouse button
+begins with a copy.
+
+**Delete:** mark one or more rows and press `Delete`, or choose it in the menu. The rows are only
+crossed out, and `Delete` takes it back.
+
+![A new row, a changed value and a row to delete](images/rows.png)
+
+Nothing has happened in the database yet. **Review and save** shows the statements for
+everything together, with your changed values too.
+
+![The statements for all three](images/rows-review.png)
+
+- They run together or not at all. If one of them fails, everything stays as it was, and your
+  changes are still in the table.
+- Deletions come first, so a new row can use a name that a deleted one had.
+- After saving, the table shows the new row as the database has stored it, with its number.
+- If other tables are set up with `ON DELETE CASCADE`, their rows that belong to a deleted one go
+  too. Ferrit reminds you of that.
+- A deletion finds its row by the primary key only. Unlike a changed value, it does not check
+  whether somebody else has changed the row in the meantime.
 
 ## Export
 
@@ -328,6 +355,7 @@ number of rows that are read at once, and the folder of the Oracle client.
 | `Ctrl+K` | Search tables and code |
 | `Ctrl+Shift+L` | Filter the rows of the result |
 | `Enter`, `F2` | Change the marked cell |
+| `Insert`, `Delete` | Add a row, mark rows for deletion |
 | `Ctrl+B` | Hide or show the sidebar |
 | `Ctrl+T`, `Ctrl+W` | New tab, close it |
 | `Ctrl+Shift+T` | Open the last closed tab again |
@@ -416,7 +444,6 @@ and data that you do not want to make public.
 
 ## What it cannot do
 
-- Add or delete rows in the table. Write an `INSERT` or `DELETE` instead.
 - Run on macOS or Linux. The code is written with them in mind, but nobody has tried.
 - Install itself or update itself.
 - Connect through an SSH tunnel. Open the tunnel yourself and connect to `localhost`.

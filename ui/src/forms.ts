@@ -1,7 +1,7 @@
 import { open as chooseFile, save } from '@tauri-apps/plugin-dialog'
 import { api, type Connection, type Kind, type Format, type Settings, type Ssl, type Statement } from './api'
 import { dialog, el } from './dom'
-import type { RowEdit } from './edits'
+import type { Step } from './edits'
 
 export const COLORS: [string, string][] = [
   ['gray', 'Gray'], ['green', 'Green'], ['blue', 'Blue'], ['violet', 'Violet'], ['yellow', 'Yellow'], ['red', 'Red'],
@@ -200,14 +200,21 @@ export function editValue(name: string, value: string | null, nullable: boolean)
 }
 
 /** Shows the statements before they run. */
-export async function confirmEdits(connection: Connection, edits: RowEdit[], commits: boolean): Promise<boolean> {
-  const rows = edits.length === 1 ? 'one row' : `${edits.length} rows`
+export async function confirmEdits(connection: Connection, steps: Step[], commits: boolean): Promise<boolean> {
+  const rows = (kind: Step['kind'], verb: string) => {
+    const n = steps.filter(s => s.kind === kind).length
+    return n ? [`${verb} ${n === 1 ? 'one row' : `${n} rows`}`] : []
+  }
+  const what = [...rows('update', 'change'), ...rows('insert', 'add'), ...rows('delete', 'delete')]
+  const list = what.length > 1 ? `${what.slice(0, -1).join(', ')} and ${what.at(-1)}` : what[0]
+  const deletes = steps.some(s => s.kind === 'delete')
   const yes = await dialog<boolean>(`Save changes to ${connection.name}?`, close => [
     ...(connection.production ? [el('p', { className: 'production' }, 'This is a production database.')] : []),
-    el('p', {}, `These statements change ${rows}, all or none of them. ${commits ? 'They are committed at once.' : 'They wait for Commit after that.'}`),
-    el('pre', { className: 'value edits', tabIndex: 0 }, edits.map(e => `${e.update};`).join('\n')),
+    el('p', {}, `These statements ${list}, all or nothing. ${commits ? 'They are committed at once.' : 'They wait for Commit after that.'}`),
+    ...(deletes ? [el('p', {}, 'If other tables are set up that way, their rows that belong to a deleted one go too.')] : []),
+    el('pre', { className: 'value edits', tabIndex: 0 }, steps.map(s => `${s.sql};`).join('\n')),
     el('footer', {}, el('button', { type: 'button', autofocus: true, onclick: () => close(false) }, 'Go back'),
-      el('button', { type: 'button', className: connection.production ? 'danger' : 'main', onclick: () => close(true) }, 'Save')),
+      el('button', { type: 'button', className: connection.production || deletes ? 'danger' : 'main', onclick: () => close(true) }, 'Save')),
   ])
   return yes === true
 }

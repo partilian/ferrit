@@ -6,10 +6,11 @@ use serde::{Deserialize, Serialize};
 
 #[derive(Clone, Debug, Deserialize)]
 pub struct RowChange {
-    /// An UPDATE that finds its row by the primary key.
-    pub update: String,
-    /// A SELECT of the same row afterwards: triggers and types may change a value.
-    pub read: String,
+    /// An UPDATE or DELETE that finds its row by the primary key, or an INSERT of one row.
+    pub sql: String,
+    /// A SELECT of the same row afterwards: triggers and types may change a value. An
+    /// INSERT may return the row by itself.
+    pub read: Option<String>,
 }
 
 #[derive(Debug, PartialEq, Serialize)]
@@ -26,17 +27,30 @@ fn run(session: &mut dyn Session, sql: &str) -> Result<(Option<u64>, Vec<Row>)> 
 }
 
 fn change(session: &mut dyn Session, changes: &[RowChange]) -> Result<Vec<Option<Row>>> {
+    let mut rows = Vec::new();
     for change in changes {
-        let (affected, _) = run(session, &change.update).map_err(|error| anyhow!("nothing was saved: {error:#}\n\n{}", change.update))?;
+        let (affected, returned) = run(session, &change.sql).map_err(|error| anyhow!("nothing was saved: {error:#}\n\n{}", change.sql))?;
         ensure!(
             affected == Some(1),
             "nothing was saved: a statement changed {} rows instead of one. Somebody else may have changed or deleted the row, \
              run the query again.\n\n{}",
             affected.unwrap_or(0),
-            change.update
+            change.sql
         );
+        // The number that MySQL has given to a new row is known only until the next one
+        let new = change.sql.trim_start().get(..6).is_some_and(|word| word.eq_ignore_ascii_case("insert"));
+        rows.push(match &change.read {
+            Some(read) if new => run(session, read)?.1.into_iter().next(),
+            _ => returned.into_iter().next(),
+        });
     }
-    changes.iter().map(|change| Ok(run(session, &change.read)?.1.into_iter().next())).collect()
+    // Old rows only now, because a trigger of one change may touch the row of another
+    for (change, row) in changes.iter().zip(&mut rows) {
+        if let (None, Some(read)) = (&row, &change.read) {
+            *row = run(session, read)?.1.into_iter().next();
+        }
+    }
+    Ok(rows)
 }
 
 /// Everything or nothing. A transaction that was open before goes on in either case.
@@ -74,7 +88,7 @@ mod tests {
     use ferrit_driver::{Driver, Target};
 
     fn change(id: i32, set: &str) -> RowChange {
-        RowChange { update: format!("update t set {set} where id = {id}"), read: format!("select id, n from t where id = {id}") }
+        RowChange { sql: format!("update t set {set} where id = {id}"), read: Some(format!("select id, n from t where id = {id}")) }
     }
 
     #[test]
@@ -98,7 +112,7 @@ mod tests {
         assert_eq!(saved.rows[1].as_ref().unwrap()[1].as_deref(), Some("4"));
         assert!(!saved.in_transaction);
         assert_eq!(values(s), ["7", "4"]);
-        for wrong in [change(9, "n = 1"), change(2, "n = null"), RowChange { update: "update t set n = 0".into(), read: "select 1".into() }] {
+        for wrong in [change(9, "n = 1"), change(2, "n = null"), RowChange { sql: "update t set n = 0".into(), read: None }] {
             let error = save(s, &[change(1, "n = 100"), wrong], true).unwrap_err();
             assert!(format!("{error:#}").contains("nothing was saved"), "{error:#}");
             assert!(!s.in_transaction());
@@ -112,5 +126,15 @@ mod tests {
         assert!(save(s, &[change(2, "n = 5")], true).unwrap().in_transaction);
         s.rollback().unwrap();
         assert_eq!(values(s), ["7", "4"]);
+
+        // New and deleted rows, in one go with a change
+        let sql = |sql: &str| RowChange { sql: sql.into(), read: None };
+        let saved = save(s, &[sql("delete from t where id = 1"), change(2, "n = 5"), sql("INSERT INTO t (n) VALUES (9) RETURNING id, n")], true).unwrap();
+        assert_eq!(saved.rows[2].as_ref().unwrap()[1].as_deref(), Some("9"));
+        assert_eq!(values(s), ["5", "9"]);
+        for wrong in ["insert into t (n) values (null)", "delete from t where id = 99", "delete from t"] {
+            assert!(save(s, &[sql("insert into t (n) values (1)"), sql("delete from t where id = 2"), sql(wrong)], true).is_err(), "{wrong}");
+            assert_eq!(values(s), ["5", "9"], "{wrong}");
+        }
     }
 }

@@ -6,17 +6,60 @@ import { written } from './names.ts'
 /** New values by the row as it was read and the number of the column. */
 export type Changes = Map<Row, Map<number, string | null>>
 
-export interface RowEdit { row: Row; /** Columns of the result that `read` returns. */ columns: number[]; update: string; read: string }
+/** Everything in the table that is not saved yet. */
+export interface Edits {
+  changes: Changes
+  /** New rows. A column without an entry in `changes` gets its default. */
+  added: Row[]
+  removed: Set<Row>
+}
+export const emptyEdits = (): Edits => ({ changes: new Map(), added: [], removed: new Set() })
 
-export const count = (changes: Changes) => [...changes.values()].reduce((sum, cells) => sum + cells.size, 0)
+export interface Step {
+  kind: 'update' | 'insert' | 'delete'
+  row: Row
+  /** Columns of the result that come back, from the statement itself or from `read`. */
+  columns: number[]
+  sql: string
+  read: string | null
+}
+
+export function count({ changes, added, removed }: Edits): { values: number; rows: number; added: number; removed: number; all: number } {
+  let values = 0
+  let rows = 0
+  for (const [row, cells] of changes) if (!added.includes(row)) { values += cells.size; rows++ }
+  return { values, rows, added: added.length, removed: removed.size, all: values + added.length + removed.size }
+}
 
 /** Notes a value, or forgets the change if it is the old value again. */
-export function note(changes: Changes, row: Row, column: number, value: string | null) {
+export function note({ changes, added }: Edits, row: Row, column: number, value: string | null) {
   const cells = changes.get(row) ?? new Map<number, string | null>()
-  if (value === row[column]) cells.delete(column)
+  // NULL in a new row is something else than its default
+  if (value === row[column] && !added.includes(row)) cells.delete(column)
   else cells.set(column, value)
   if (cells.size) changes.set(row, cells)
   else changes.delete(row)
+}
+
+/** Takes back the change of one value. A new row then has the default there. */
+export function forget({ changes }: Edits, row: Row, column: number) {
+  const cells = changes.get(row)
+  cells?.delete(column)
+  if (!cells?.size) changes.delete(row)
+}
+
+/** Marks rows for deletion, or takes that back if all of them are marked. New rows just go away. */
+export function remove(edits: Edits, rows: Row[]) {
+  const isNew = new Set(edits.added)
+  const old = rows.filter(row => !isNew.has(row))
+  const back = old.length > 0 && old.length === rows.length && old.every(row => edits.removed.has(row))
+  for (const row of rows) {
+    if (back) { edits.removed.delete(row); continue }
+    edits.changes.delete(row)
+    if (!isNew.has(row)) edits.removed.add(row)
+  }
+  const gone = new Set(rows)
+  edits.added = edits.added.filter(row => !gone.has(row))
 }
 
 const NUMBER = /^-?\d+(\.\d+)?$/
@@ -52,31 +95,57 @@ function still(name: string, value: string | null, column: Column, kind: Kind): 
 }
 
 /** Why a value cannot be changed, or null if it can. */
-export function obstacle(target: EditTarget, columns: Column[], row: Row, index: number, kind: Kind): string | null {
+export function obstacle(target: EditTarget, columns: Column[], row: Row, index: number, kind: Kind, isNew = false): string | null {
   const column = target.columns[index]
   if (!column) return `${columns[index].name} is computed by the query.`
   if (column.computed) return `${column.name} is computed by the database.`
   if (target.columns.filter(c => c?.name === column.name).length > 1) return `${column.name} is in the result more than once.`
   if (kind !== 'postgres' && (/blob|binary|bit|geometry/i.test(`${column.type} ${columns[index].type}`) || /^0x[0-9A-F]*( |…|$)/.test(row[index] ?? ''))) return 'Binary values cannot be changed here.'
-  if (target.columns.some((c, i) => c?.primary_key && row[i] === null)) return 'The row has no primary key.'
-  return null
+  return isNew ? null : lost(target, row)
 }
 
-/** One UPDATE for each row. It finds its row only while the changed values are still those on the screen. */
-export function statements(target: EditTarget, columns: Column[], changes: Changes, kind: Kind): RowEdit[] {
+/** Why a row cannot be found again. */
+export const lost = (target: EditTarget, row: Row) => target.columns.some((c, i) => c?.primary_key && row[i] === null) ? 'The row has no primary key.' : null
+
+/** The values of a row for a new one, without its key and what cannot be set. */
+export function copyOf(target: EditTarget, columns: Column[], row: Row, value: (column: number) => string | null, kind: Kind): Map<number, string | null> {
+  return new Map(target.columns.flatMap((c, i) => c && !c.primary_key && !obstacle(target, columns, row, i, kind, true) ? [[i, value(i)] as [number, string | null]] : []))
+}
+
+/**
+ * One statement for each row. Deletions come first and new rows last, so that a new row can
+ * have what a deleted one has given free. An UPDATE finds its row only while the changed
+ * values are still those on the screen.
+ */
+export function steps(target: EditTarget, columns: Column[], { changes, added, removed }: Edits, kind: Kind): Step[] {
   const table = [target.schema, target.table].filter(Boolean).map(part => written(part, kind)).join('.')
   const name = (i: number) => written(target.columns[i]!.name, kind)
   const keys = target.columns.flatMap((c, i) => c?.primary_key ? [i] : [])
   const known = target.columns.flatMap((c, i) => c ? [i] : [])
-  return [...changes].map(([row, cells]) => {
+  const all = known.map(name).join(', ')
+  const where = (value: (i: number) => string | null) => keys.map(i => `${name(i)} = ${literal(value(i), columns[i], kind)}`).join(' AND ')
+  const isNew = new Set(added)
+
+  const deletions = [...removed].map((row): Step => ({ kind: 'delete', row, columns: [], sql: `DELETE FROM ${table} WHERE ${where(i => row[i])}`, read: null }))
+  const updates = [...changes].filter(([row]) => !isNew.has(row) && !removed.has(row)).map(([row, cells]): Step => {
     const set = [...cells].map(([i, value]) => `${name(i)} = ${literal(value, columns[i], kind)}`)
-    const where = (value: (i: number) => string | null) => keys.map(i => `${name(i)} = ${literal(value(i), columns[i], kind)}`)
     const same = [...cells.keys()].filter(i => !keys.includes(i)).flatMap(i => still(name(i), row[i], columns[i], kind) ?? [])
     return {
-      row, columns: known,
-      update: `UPDATE ${table} SET ${set.join(', ')} WHERE ${[...where(i => row[i]), ...same].join(' AND ')}`,
-      read: `SELECT ${known.map(name).join(', ')} FROM ${table} WHERE ${where(i => cells.has(i) ? cells.get(i)! : row[i]).join(' AND ')}`,
+      kind: 'update', row, columns: known,
+      sql: `UPDATE ${table} SET ${set.join(', ')} WHERE ${[where(i => row[i]), ...same].join(' AND ')}`,
+      read: `SELECT ${all} FROM ${table} WHERE ${where(i => cells.has(i) ? cells.get(i)! : row[i])}`,
     }
   })
+  const insertions = added.map((row): Step => {
+    const cells = [...changes.get(row) ?? []].sort(([a], [b]) => a - b)
+    const values = cells.length ? `(${cells.map(([i]) => name(i)).join(', ')}) VALUES (${cells.map(([i, value]) => literal(value, columns[i], kind)).join(', ')})`
+      : kind === 'mysql' ? '() VALUES ()' : 'DEFAULT VALUES'
+    const insert = `INSERT INTO ${table} ${values}`
+    if (kind !== 'mysql') return { kind: 'insert', row, columns: known, sql: `${insert} RETURNING ${all}`, read: null }
+    // MySQL returns nothing, but remembers the number it has given
+    const open = keys.filter(i => (changes.get(row)?.get(i) ?? null) === null)
+    const key = (i: number) => `${name(i)} = ${open.includes(i) ? 'LAST_INSERT_ID()' : literal(changes.get(row)!.get(i)!, columns[i], kind)}`
+    return { kind: 'insert', row, columns: known, sql: insert, read: open.length > 1 ? null : `SELECT ${all} FROM ${table} WHERE ${keys.map(key).join(' AND ')}` }
+  })
+  return [...deletions, ...updates, ...insertions]
 }
-

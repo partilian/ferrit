@@ -1,6 +1,6 @@
 import type { Column, Row } from './api'
 import { dialog, el } from './dom'
-import type { Changes } from './edits'
+import { type Edits, emptyEdits } from './edits'
 import { type View, apply, emptyView, isActive } from './view'
 
 /** The same as in the style sheet. */
@@ -16,7 +16,7 @@ export class Grid {
   private rows: Row[] = []
   private all: Row[] = []
   private view: View = emptyView()
-  private changes: Changes = new Map()
+  private edits: Edits = emptyEdits()
   private editing: { finish(keep: boolean): void; top: number; left: number } | null = null
   private left: number[] = [0]
   private widths: number[] = []
@@ -34,6 +34,9 @@ export class Grid {
     menu(e: MouseEvent, column: number, row: Row | null): void
     /** Somebody wants to change or see a value. */
     open(row: Row, column: number): void
+    /** Somebody presses the key for new or for deleted rows. */
+    add(): void
+    remove(rows: Row[]): void
   }) {
     box.tabIndex = 0
     box.addEventListener('scroll', () => {
@@ -56,13 +59,13 @@ export class Grid {
     box.addEventListener('copy', e => this.copy(e))
   }
 
-  show(columns: Column[], rows: Row[], view = emptyView(), changes: Changes = new Map(), keepPlace = false) {
+  show(columns: Column[], rows: Row[], view = emptyView(), edits = emptyEdits(), keepPlace = false) {
     this.finishEdit()
-    this.changes = changes
+    this.edits = edits
     this.columns = columns
     this.all = rows
     this.view = view
-    this.rows = apply(rows, columns, view)
+    this.arrange()
     if (!keepPlace) {
       this.from = null
       this.box.scrollTop = this.box.scrollLeft = 0
@@ -70,10 +73,10 @@ export class Grid {
     this.measure.font = `13px ${getComputedStyle(document.body).getPropertyValue('--mono')}`
     this.widths = columns.map((column, i) => {
       const texts = rows.slice(0, 100).map(row => (row[i] ?? 'NULL').slice(0, 80))
-      // With room for the arrow of a sorted column
+      // With room for the arrow of a sorted column, and for the word in a new row
       const name = this.measure.measureText(`${column.name} ↑`)
       const width = Math.max(...texts.map(text => this.measure.measureText(text).width))
-      return Math.min(Math.max(Math.ceil(Math.max(width, name.width)) + 24, 56), MAX_WIDTH)
+      return Math.min(Math.max(Math.ceil(Math.max(width, name.width)) + 24, 82), MAX_WIDTH)
     })
     this.place()
     this.box.replaceChildren(this.space)
@@ -90,12 +93,19 @@ export class Grid {
 
   /** More rows were read. */
   added() {
-    if (isActive(this.view)) this.rows = apply(this.all, this.columns, this.view)
+    this.arrange()
     this.place()
     this.later()
   }
 
-  get shown() { return this.rows.length }
+  /** New rows stand above all others, whatever the table is sorted or filtered by. */
+  private arrange() {
+    const rows = apply(this.all, this.columns, this.view)
+    this.rows = this.edits.added.length ? [...this.edits.added, ...rows] : rows
+  }
+
+  /** Rows that were read and pass the filter. */
+  get shown() { return this.rows.length - this.edits.added.length }
 
   private get full() { return (this.rows.length + 1) * HEIGHT }
 
@@ -135,18 +145,22 @@ export class Grid {
 
     const [r1, r2, c1, c2] = this.range() ?? [-1, -1, -1, -1]
     const lines = []
+    const added = this.edits.added.length
     for (let r = first; r < last; r++) {
-      const line = el('div', { className: r % 2 ? 'row odd' : 'row', style: `top:${this.box.scrollTop + (r + 1) * HEIGHT - offset}px` })
-      line.append(el('span', { className: 'grid-number', style: `width:${this.left[0]}px` }, String(r + 1)))
+      const row = this.rows[r]
+      const isNew = r < added
+      const line = el('div', { className: `row${r % 2 ? ' odd' : ''}${isNew ? ' new' : ''}${this.edits.removed.has(row) ? ' gone' : ''}`, style: `top:${this.box.scrollTop + (r + 1) * HEIGHT - offset}px` })
+      line.append(el('span', { className: 'grid-number', style: `width:${this.left[0]}px` }, isNew ? 'new' : String(r + 1 - added)))
       for (let i = start; i < end; i++) {
-        const changed = this.changes.get(this.rows[r])
-        const value = changed?.has(i) ? changed.get(i)! : this.rows[r][i]
+        const changed = this.edits.changes.get(row)
+        const value = changed?.has(i) ? changed.get(i)! : row[i]
+        const unset = isNew && !changed?.has(i)
         let name = 'cell'
         if (this.columns[i].numeric) name += ' number'
         if (value === null) name += ' null'
         if (changed?.has(i)) name += ' changed'
         if (r >= r1 && r <= r2 && i >= c1 && i <= c2) name += ' picked'
-        line.append(el('span', { className: name, style: at(i) }, value === null ? 'NULL' : value.slice(0, 300)))
+        line.append(el('span', { className: name, style: at(i) }, unset ? 'default' : value === null ? 'NULL' : value.slice(0, 300)))
       }
       lines.push(line)
     }
@@ -193,6 +207,10 @@ export class Grid {
       this.to = [this.rows.length - 1, this.columns.length - 1]
     } else if (this.from && (e.key === 'F2' || e.key === 'Enter' && !e.ctrlKey)) {
       this.open(this.to)
+    } else if (e.key === 'Insert' && !e.ctrlKey && !e.shiftKey) {
+      this.actions.add()
+    } else if (this.from && e.key === 'Delete') {
+      this.actions.remove(this.selectedRows())
     } else if (this.from && e.key.startsWith('Arrow')) {
       const [r, c] = this.to
       const step = { ArrowUp: [-1, 0], ArrowDown: [1, 0], ArrowLeft: [0, -1], ArrowRight: [0, 1] }[e.key]!
@@ -234,9 +252,26 @@ export class Grid {
   selection(): { columns: Column[]; rows: Row[] } {
     const [r1, r2, c1, c2] = this.range() ?? [0, -1, 0, -1]
     return { columns: this.columns.slice(c1, c2 + 1), rows: this.rows.slice(r1, r2 + 1).map(row => {
-      const changed = this.changes.get(row)
+      const changed = this.edits.changes.get(row)
       return row.slice(c1, c2 + 1).map((value, i) => changed?.has(c1 + i) ? changed.get(c1 + i)! : value)
     }) }
+  }
+
+  /** The rows with a marked cell. */
+  selectedRows(): Row[] {
+    const [r1, r2] = this.range() ?? [0, -1]
+    return this.rows.slice(r1, r2 + 1)
+  }
+
+  /** Brings the newest row into view and marks one of its cells. */
+  showNew(column: number) {
+    this.arrange()
+    this.place()
+    this.box.scrollTop = 0
+    this.from = this.to = [0, column]
+    this.reveal()
+    this.box.focus({ preventScroll: true })
+    this.later()
   }
 
   private context(e: MouseEvent) {

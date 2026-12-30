@@ -192,8 +192,16 @@ main { flex: 1; display: flex; min-height: 0 }
 [aria-sort=ascending], [aria-sort=descending] { color: var(--accent); font-weight: 600 }
 [aria-sort=ascending]::after { content: " ↑" }
 [aria-sort=descending]::after { content: " ↓" }
+.new { background: color-mix(in srgb, var(--good) 14%, var(--paper)) }
+.new .grid-number { color: var(--good); font-weight: 600 }
+.gone { background: color-mix(in srgb, var(--bad) 14%, var(--paper)); color: var(--quiet) }
+/* The cells stand on their own, so they do not take a line from their row */
+.gone .cell { text-decoration: line-through }
+.gone .grid-number { color: var(--bad) }
 .changed { background: color-mix(in srgb, var(--yellow) 26%, var(--paper)); font-weight: 600 }
 .changed.picked { background: color-mix(in srgb, var(--yellow) 26%, var(--picked)) }
+.new .changed { background: color-mix(in srgb, var(--good) 32%, var(--paper)) }
+.new .changed.picked { background: color-mix(in srgb, var(--good) 32%, var(--picked)) }
 .cell-input:not([type=checkbox], [type=radio]) { position: absolute; z-index: 1; height: 28px; padding: 0 9px; border: 1px solid var(--accent); border-radius: 0; background: var(--raised); font: 13px/26px var(--mono); outline: 2px solid var(--accent); outline-offset: -1px }
 .edits { max-height: 40vh; margin-top: 10px }
 .cell > i { position: absolute; right: 0; top: 6px; width: 7px; height: 16px; border-right: 1px solid var(--line); cursor: col-resize }

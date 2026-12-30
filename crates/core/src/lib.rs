@@ -212,10 +212,12 @@ impl Workbench {
         ensure!(!target.read_only, "{name} is read-only");
         for change in &changes {
             let first = |sql: &str| words(sql, target.kind).into_iter().next().unwrap_or_default();
-            let one = split(&change.update, target.kind).len() == 1 && split(&change.read, target.kind).len() == 1;
-            ensure!(one && first(&change.update) == "update" && first(&change.read) == "select", "this is no change of a row");
+            let one = |sql: &str| split(sql, target.kind).len() == 1;
+            let reads = change.read.as_ref().is_none_or(|read| one(read) && first(read) == "select");
+            let changes = matches!(first(&change.sql).as_str(), "update" | "insert" | "delete");
+            ensure!(one(&change.sql) && changes && reads, "this is no change of a row");
         }
-        let text = changes.iter().map(|c| format!("{};", c.update)).collect::<Vec<_>>().join("\n");
+        let text = changes.iter().map(|c| format!("{};", c.sql)).collect::<Vec<_>>().join("\n");
         let autocommit = target.autocommit;
         let started = Instant::now();
         let result = tab.work.call_long(move |s| rows::save(s, &changes, autocommit)).and_then(|result| result);
