@@ -1,0 +1,19 @@
+[package]
+name = "ferrit"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "A fast database IDE for Oracle, PostgreSQL and SQLite"
+
+[dependencies]
+anyhow.workspace = true
+ferrit-core.workspace = true
+tauri = "2"
+tauri-plugin-dialog = "2"
+
+[build-dependencies]
+tauri-build = "2"
+
+[features]
+# Set by the Tauri command line for finished programs
+custom-protocol = ["tauri/custom-protocol"]

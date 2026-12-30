@@ -1,0 +1,228 @@
+#![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
+
+use ferrit_core::{
+    Activity, Answer, Column, Connection, Exported, Format, HistoryEntry, Kind, Object, ObjectKind, Opened, Plan, Routine, Row, Settings, Snippet, Statement, Table,
+    TableColumn, Workbench,
+};
+use std::{path::PathBuf, sync::Arc};
+use tauri::{Manager, State};
+
+type Bench<'a> = State<'a, Arc<Workbench>>;
+type Reply<T> = Result<T, String>;
+
+/// Runs on a thread that may wait, so the window never does.
+async fn wait<T: Send + 'static>(
+    bench: Bench<'_>,
+    f: impl FnOnce(&Workbench) -> anyhow::Result<T> + Send + 'static,
+) -> Reply<T> {
+    let bench = bench.inner().clone();
+    let result = tauri::async_runtime::spawn_blocking(move || f(&bench)).await;
+    result.map_err(|e| e.to_string())?.map_err(|e| format!("{e:#}"))
+}
+
+#[tauri::command]
+fn split(text: &str, kind: Kind) -> Vec<Statement> {
+    ferrit_core::split(text, kind)
+}
+
+#[tauri::command]
+async fn connections(bench: Bench<'_>) -> Reply<Vec<Connection>> {
+    wait(bench, |b| b.connections()).await
+}
+
+#[tauri::command]
+async fn save_connection(bench: Bench<'_>, connection: Connection, password: Option<String>) -> Reply<i64> {
+    wait(bench, move |b| b.save_connection(&connection, password.as_deref())).await
+}
+
+#[tauri::command]
+async fn delete_connection(bench: Bench<'_>, id: i64) -> Reply<()> {
+    wait(bench, move |b| b.delete_connection(id)).await
+}
+
+#[tauri::command]
+async fn test_connection(bench: Bench<'_>, connection: Connection, password: Option<String>) -> Reply<String> {
+    wait(bench, move |b| b.test_connection(&connection, password)).await
+}
+
+#[tauri::command]
+async fn open(bench: Bench<'_>, id: i64, password: Option<String>) -> Reply<Opened> {
+    wait(bench, move |b| b.open(id, password)).await
+}
+
+#[tauri::command]
+async fn close(bench: Bench<'_>, session: u64) -> Reply<()> {
+    wait(bench, move |b| {
+        b.close(session);
+        Ok(())
+    })
+    .await
+}
+
+#[tauri::command]
+async fn open_tab(bench: Bench<'_>, session: u64, schema: Option<String>) -> Reply<u64> {
+    wait(bench, move |b| b.open_tab(session, schema)).await
+}
+
+#[tauri::command]
+async fn close_tab(bench: Bench<'_>, tab: u64) -> Reply<()> {
+    wait(bench, move |b| {
+        b.close_tab(tab);
+        Ok(())
+    })
+    .await
+}
+
+#[tauri::command]
+async fn in_transaction(bench: Bench<'_>, tab: u64) -> Reply<bool> {
+    wait(bench, move |b| b.in_transaction(tab)).await
+}
+
+#[tauri::command]
+async fn catalog(bench: Bench<'_>, session: u64, schema: String) -> Reply<Vec<Table>> {
+    wait(bench, move |b| b.catalog(session, schema)).await
+}
+
+#[tauri::command]
+async fn export(
+    bench: Bench<'_>,
+    tab: u64,
+    path: PathBuf,
+    format: Format,
+    columns: Vec<Column>,
+    rows: Vec<Row>,
+    more: bool,
+) -> Reply<Exported> {
+    wait(bench, move |b| b.export(tab, &path, format, &columns, &rows, more)).await
+}
+
+#[tauri::command]
+async fn run(bench: Bench<'_>, tab: u64, sql: String, page: usize) -> Reply<Answer> {
+    wait(bench, move |b| b.run(tab, &sql, page)).await
+}
+
+#[tauri::command]
+async fn more(bench: Bench<'_>, tab: u64) -> Reply<Answer> {
+    wait(bench, move |b| b.more(tab)).await
+}
+
+#[tauri::command]
+async fn cancel(bench: Bench<'_>, tab: u64) -> Reply<()> {
+    wait(bench, move |b| b.cancel(tab)).await
+}
+
+#[tauri::command]
+async fn commit(bench: Bench<'_>, tab: u64) -> Reply<bool> {
+    wait(bench, move |b| b.commit(tab)).await
+}
+
+#[tauri::command]
+async fn rollback(bench: Bench<'_>, tab: u64) -> Reply<bool> {
+    wait(bench, move |b| b.rollback(tab)).await
+}
+
+#[tauri::command]
+async fn schemas(bench: Bench<'_>, session: u64) -> Reply<(Vec<String>, Option<String>)> {
+    wait(bench, move |b| b.schemas(session)).await
+}
+
+#[tauri::command]
+async fn use_schema(bench: Bench<'_>, tab: u64, schema: String) -> Reply<()> {
+    wait(bench, move |b| b.use_schema(tab, schema)).await
+}
+
+#[tauri::command]
+async fn objects(bench: Bench<'_>, session: u64, schema: String) -> Reply<Vec<Object>> {
+    wait(bench, move |b| b.objects(session, schema)).await
+}
+
+#[tauri::command]
+async fn table_columns(bench: Bench<'_>, session: u64, schema: String, table: String) -> Reply<Vec<TableColumn>> {
+    wait(bench, move |b| b.table_columns(session, schema, table)).await
+}
+
+#[tauri::command]
+async fn ddl(bench: Bench<'_>, session: u64, schema: String, name: String, kind: ObjectKind) -> Reply<String> {
+    wait(bench, move |b| b.ddl(session, schema, name, kind)).await
+}
+
+#[tauri::command]
+async fn routines(bench: Bench<'_>, session: u64, schema: String, name: String, kind: ObjectKind) -> Reply<Vec<Routine>> {
+    wait(bench, move |b| b.routines(session, schema, name, kind)).await
+}
+
+#[tauri::command]
+async fn plan(bench: Bench<'_>, tab: u64, sql: String, measure: bool) -> Reply<Plan> {
+    wait(bench, move |b| b.plan(tab, &sql, measure)).await
+}
+
+#[tauri::command]
+async fn activity(bench: Bench<'_>, session: u64) -> Reply<Activity> {
+    wait(bench, move |b| b.activity(session)).await
+}
+
+#[tauri::command]
+async fn stop_session(bench: Bench<'_>, session: u64, key: String, id: String, disconnect: bool) -> Reply<()> {
+    wait(bench, move |b| b.stop_session(session, key, &id, disconnect)).await
+}
+
+#[tauri::command]
+async fn snippets(bench: Bench<'_>) -> Reply<Vec<Snippet>> {
+    wait(bench, |b| b.snippets()).await
+}
+
+#[tauri::command]
+async fn save_snippet(bench: Bench<'_>, snippet: Snippet) -> Reply<()> {
+    wait(bench, move |b| b.save_snippet(&snippet)).await
+}
+
+#[tauri::command]
+async fn delete_snippet(bench: Bench<'_>, id: i64) -> Reply<()> {
+    wait(bench, move |b| b.delete_snippet(id)).await
+}
+
+#[tauri::command]
+async fn history(bench: Bench<'_>, search: String, connection: String) -> Reply<Vec<HistoryEntry>> {
+    wait(bench, move |b| b.history(&search, &connection)).await
+}
+
+#[tauri::command]
+async fn clear_history(bench: Bench<'_>) -> Reply<()> {
+    wait(bench, |b| b.clear_history()).await
+}
+
+#[tauri::command]
+async fn settings(bench: Bench<'_>) -> Reply<Settings> {
+    wait(bench, |b| b.settings()).await
+}
+
+#[tauri::command]
+async fn save_settings(bench: Bench<'_>, settings: Settings) -> Reply<()> {
+    wait(bench, move |b| b.save_settings(&settings)).await
+}
+
+fn main() {
+    // The texts of the tabs are kept by WebView2. They belong to the connections, so
+    // another data folder needs its own.
+    if let Some(folder) = std::env::var_os("FERRIT_DATA") {
+        // SAFETY: no other thread is running yet
+        unsafe { std::env::set_var("WEBVIEW2_USER_DATA_FOLDER", PathBuf::from(folder).join("webview")) };
+    }
+    tauri::Builder::default()
+        .plugin(tauri_plugin_dialog::init())
+        .setup(|app| {
+            // Another folder is handy for tests and for a portable copy
+            let folder = match std::env::var_os("FERRIT_DATA") {
+                Some(folder) => folder.into(),
+                None => app.path().app_data_dir()?,
+            };
+            app.manage(Arc::new(Workbench::new(&folder)?));
+            Ok(())
+        })
+        .invoke_handler(tauri::generate_handler![
+            split, connections, save_connection, delete_connection, test_connection, open, close, open_tab, close_tab,
+            run, more, cancel, in_transaction, catalog, export, commit, rollback, schemas, use_schema, objects, table_columns, ddl, routines, plan, activity, stop_session, snippets, save_snippet, delete_snippet, history, clear_history, settings, save_settings
+        ])
+        .run(tauri::generate_context!())
+        .expect("Ferrit cannot start");
+}

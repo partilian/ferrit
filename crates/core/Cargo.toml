@@ -1,0 +1,18 @@
+[package]
+name = "ferrit-core"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+anyhow.workspace = true
+ferrit-driver.workspace = true
+ferrit-mysql.workspace = true
+ferrit-oracle.workspace = true
+ferrit-postgres.workspace = true
+ferrit-sqlite.workspace = true
+keyring = { version = "3", default-features = false, features = ["windows-native", "apple-native", "sync-secret-service"] }
+rusqlite.workspace = true
+rust_xlsxwriter = { version = "0.107", features = ["constant_memory"] }
+serde.workspace = true
+serde_json.workspace = true

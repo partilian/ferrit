@@ -1,0 +1,10 @@
+[package]
+name = "ferrit-oracle"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+anyhow.workspace = true
+ferrit-driver.workspace = true
+oracle = "0.6"

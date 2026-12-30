@@ -1,0 +1,88 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Ferrit</title>
+<link rel="stylesheet" href="/src/style.css">
+</head>
+<body>
+<main>
+  <nav id="side" aria-label="Connections">
+    <div class="side-head" data-tauri-drag-region="deep">
+      <button id="side-hide" class="round" data-icon="sidebar" aria-label="Hide sidebar" title="Hide sidebar (Ctrl+B)"></button>
+      <span class="gap"></span>
+      <button id="settings" class="round" data-icon="settings" aria-label="Settings" title="Settings"></button>
+      <button id="add" class="round" data-icon="plus" aria-label="New connection" title="New connection"></button>
+    </div>
+    <input id="tree-search" type="search" placeholder="Search tables and code" aria-label="Search tables and code" title="Looks through the shown schemas of all open connections (Ctrl+K)" spellcheck="false" autocomplete="off">
+    <h2 id="tree-title">Connections</h2>
+    <div id="tree" role="tree" aria-label="Connections and schemas"></div>
+    <div id="side-tools">
+      <button id="side-sessions" data-icon="sessions" title="Shows what the sessions of the server do and who waits for whom">Sessions</button>
+      <button id="side-compare" data-icon="compare" title="Compares two schemas">Compare schemas</button>
+      <button id="side-snippets" data-icon="snippet" title="Pieces of SQL that are typed by a short name">Snippets</button>
+      <button id="side-history" data-icon="clock" title="Shows the statements that have run">History</button>
+    </div>
+  </nav>
+  <div id="split-x" class="split" role="separator" aria-orientation="vertical"></div>
+  <section id="work">
+    <header id="bar" data-tauri-drag-region="deep">
+      <div id="tools">
+        <button id="side-show" class="round" data-icon="sidebar" aria-label="Show sidebar" title="Show sidebar (Ctrl+B)" hidden></button>
+        <div id="where"><h1 id="where-name">Not connected</h1><div id="where-server"></div></div>
+        <label id="schema-label" hidden>Schema <select id="schema"></select></label>
+        <div class="pill" role="group" aria-label="Statement">
+          <button id="explain" class="round" data-icon="plan" aria-label="Plan" title="Plan: shows how the database is going to run the statement under the cursor (Ctrl+E)"></button>
+          <button id="format" class="round" data-icon="format" aria-label="Format" title="Format: arranges the selected statements, or all of them (Ctrl+Shift+F)"></button>
+          <button id="export" class="round" data-icon="export" aria-label="Export" title="Export: saves all rows of the result in a file"></button>
+        </div>
+        <div class="pill" role="group" aria-label="Transaction">
+          <button id="rollback" title="Discards the changes of the open transaction">Rollback</button>
+          <button id="commit" title="Keeps the changes of the open transaction">Commit</button>
+        </div>
+        <div class="pill" role="group" aria-label="Run">
+          <button id="cancel" class="round" data-icon="stop" aria-label="Cancel" title="Cancel: stops the running statement (Ctrl+.)"></button>
+          <button id="run-all" class="round" data-icon="script" aria-label="Run script" title="Run script: runs all statements one after another (F5)"></button>
+          <button id="run" class="main" data-icon="run" title="Runs the selection or the statement under the cursor (Ctrl+Enter)">Run</button>
+        </div>
+      </div>
+      <div id="caption" role="group" aria-label="Window">
+        <button id="win-min" class="round" data-icon="minimize" aria-label="Minimize" title="Minimize"></button>
+        <button id="win-max" class="round" aria-label="Maximize" title="Maximize"></button>
+        <button id="win-close" class="round" data-icon="close" aria-label="Close" title="Close (Alt+F4)"></button>
+      </div>
+    </header>
+    <div id="sheets" role="tablist" aria-label="Editor tabs"></div>
+    <div id="page" hidden></div>
+    <div id="editor"></div>
+    <div id="split-y" class="split" role="separator" aria-orientation="horizontal"></div>
+    <div id="panel">
+      <div id="panel-head">
+        <div id="tabs" role="tablist" aria-label="Results">
+          <button role="tab" data-tab="result">Result</button>
+          <button role="tab" data-tab="messages">Messages</button>
+          <button role="tab" data-tab="plan">Plan</button>
+          <button role="tab" data-tab="history">History</button>
+        </div>
+        <span class="gap"></span>
+        <span id="status" role="status"></span>
+        <input id="filter" type="search" placeholder="Filter rows" aria-label="Filter rows" title="Shows only rows with this text (Ctrl+Shift+L)" spellcheck="false" autocomplete="off" hidden>
+      </div>
+      <div id="view-bar" hidden></div>
+      <div id="result" role="tabpanel"></div>
+      <div id="messages" role="tabpanel" hidden></div>
+      <div id="plan" role="tabpanel" hidden></div>
+      <div id="history" role="tabpanel" hidden>
+        <form id="history-search">
+          <input type="search" id="history-text" placeholder="Search in the statements" aria-label="Search in the statements">
+          <select id="history-connection" aria-label="Connection"></select>
+          <button type="button" id="history-clear">Clear history</button>
+        </form>
+        <ol id="history-list"></ol>
+      </div>
+    </div>
+  </section>
+</main>
+<script type="module" src="/src/main.ts"></script>
+</body>
+</html>

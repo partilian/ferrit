@@ -1,0 +1,480 @@
+mod source;
+
+use anyhow::{Context, Result, anyhow, bail, ensure};
+use ferrit_driver::{
+    Activity, Column, Done, Driver, Flow, Kind, Lock, Object, Peer, ObjectKind, Parameter, Routine, Row, Session, Sink, Table, TableColumn,
+    Target, hex,
+    plan::{Node, Plan, tree},
+    script::words,
+    tables,
+};
+use oracle::{Connection, InitParams, SqlValue, sql_type::ToSql, oci_attr::TransactionInProgress, sql_type::OracleType};
+use std::sync::Arc;
+
+pub struct Oracle {
+    /// Folder of Oracle Instant Client; empty to search in PATH.
+    pub client_folder: String,
+}
+
+/// EZConnect for a host, otherwise a name from tnsnames.ora.
+fn address(target: &Target) -> String {
+    if target.host.is_empty() {
+        return target.database.clone();
+    }
+    let port = if target.port == 0 { 1521 } else { target.port };
+    format!("//{}:{port}/{}", target.host, target.database)
+}
+
+impl Driver for Oracle {
+    fn connect(&self, target: &Target, password: &str) -> Result<Box<dyn Session>> {
+        // The client can be loaded only once per process
+        if !InitParams::is_initialized() {
+            let mut params = InitParams::new();
+            if !self.client_folder.is_empty() {
+                params.oracle_client_lib_dir(&self.client_folder)?;
+            }
+            params.init().context(
+                "Oracle Instant Client was not found. Download the 64-bit client from oracle.com, \
+                 unpack it and choose its folder in the settings",
+            )?;
+        }
+        let mut db = Connection::connect(&target.user, password, address(target))?;
+        // A commit after each statement would also end the read-only transaction
+        db.set_autocommit(target.autocommit && !target.read_only);
+        // Without a limit; the texts are read after every block
+        db.execute("BEGIN dbms_output.enable(NULL); END;", &[])?;
+        let (version, _) = db.server_version()?;
+        Ok(Box::new(Open { db: Arc::new(db), version: version.to_string(), read_only: target.read_only }))
+    }
+}
+
+struct Open {
+    db: Arc<Connection>,
+    version: String,
+    read_only: bool,
+}
+
+fn text(value: &SqlValue) -> Result<Option<String>> {
+    if value.is_null()? {
+        return Ok(None);
+    }
+    Ok(Some(match value.oracle_type()? {
+        OracleType::BLOB | OracleType::Raw(_) | OracleType::LongRaw => hex(&value.get::<Vec<u8>>()?),
+        OracleType::BFILE => "(BFILE)".into(),
+        OracleType::RefCursor => "(cursor)".into(),
+        OracleType::Object(_) => value.to_string(),
+        _ => value.get::<String>()?,
+    }))
+}
+
+fn is_numeric(kind: &OracleType) -> bool {
+    matches!(
+        kind,
+        OracleType::Number(..) | OracleType::Float(_) | OracleType::BinaryFloat | OracleType::BinaryDouble | OracleType::Int64
+    )
+}
+
+impl Open {
+    fn execute(&self, sql: &str, sink: &mut dyn Sink) -> Result<Done> {
+        let size = sink.page_size();
+        let array = size.clamp(1, 1000) as u32;
+        let mut statement = self.db.statement(sql).fetch_array_size(array).prefetch_rows(array).build()?;
+        if statement.is_query() {
+            let rows = statement.query(&[])?;
+            let columns = rows.column_info().iter().map(|column| Column {
+                name: column.name().to_string(),
+                type_name: column.oracle_type().to_string(),
+                numeric: is_numeric(column.oracle_type()),
+            });
+            sink.columns(columns.collect());
+            let mut page: Vec<Row> = Vec::new();
+            for row in rows {
+                page.push(row?.sql_values().iter().map(text).collect::<Result<_>>()?);
+                if page.len() == size && sink.page(std::mem::take(&mut page)) == Flow::Stop {
+                    return Ok(Done::default());
+                }
+            }
+            sink.page(page);
+            return Ok(Done::default());
+        }
+        statement.execute(&[])?;
+        if let Some(warning) = self.db.last_warning() {
+            bail!("the object was created, but it does not compile: {}", self.reasons(sql).unwrap_or_else(|| warning.to_string()));
+        }
+        // CALL runs PL/SQL as well
+        let block = statement.is_plsql() || words(sql, Kind::Oracle).first().is_some_and(|w| w == "call");
+        let affected = if statement.is_dml() { Some(statement.row_count()?) } else { None };
+        let output = if block { self.output()? } else { Vec::new() };
+        Ok(Done { affected, output })
+    }
+}
+
+type Text = Option<String>;
+
+/// The kinds of objects as DBMS_METADATA calls them.
+fn metadata_kind(kind: ObjectKind) -> &'static str {
+    match kind {
+        ObjectKind::Table => "TABLE",
+        ObjectKind::View => "VIEW",
+        ObjectKind::Index => "INDEX",
+        ObjectKind::Sequence => "SEQUENCE",
+        ObjectKind::Procedure => "PROCEDURE",
+        ObjectKind::Function => "FUNCTION",
+        ObjectKind::Package => "PACKAGE",
+    }
+}
+
+impl Open {
+    /// What the statement has written with DBMS_OUTPUT.
+    fn output(&self) -> Result<Vec<String>> {
+        const MOST: usize = 10_000;
+        let mut lines = Vec::new();
+        let mut statement = self.db.statement("BEGIN dbms_output.get_line(:1, :2); END;").build()?;
+        loop {
+            statement.execute(&[&OracleType::Varchar2(32767), &OracleType::Int64])?;
+            if statement.bind_value::<_, i64>(2)? != 0 {
+                return Ok(lines);
+            }
+            if lines.len() == MOST {
+                lines.push(format!("Only the first {MOST} lines are shown."));
+                self.db.execute("BEGIN dbms_output.disable; dbms_output.enable(NULL); END;", &[])?;
+                return Ok(lines);
+            }
+            lines.push(statement.bind_value::<_, Text>(1)?.unwrap_or_default());
+        }
+    }
+
+    /// Why an object that was just created does not compile.
+    fn reasons(&self, sql: &str) -> Option<String> {
+        let header = source::header(sql)?;
+        let query = "SELECT line, position, text FROM all_errors
+                     WHERE owner = NVL(:1, sys_context('USERENV', 'CURRENT_SCHEMA')) AND name = :2 AND type = :3 AND attribute = 'ERROR'
+                     ORDER BY sequence";
+        let rows = self.db.query_as::<(i64, i64, String)>(query, &[&header.owner, &header.name, &header.kind]).ok()?;
+        let mut text = String::new();
+        for (line, position, reason) in rows.flatten() {
+            text.push_str(&format!("\nLine {line}, character {position}: {}", reason.trim_end()));
+        }
+        (!text.is_empty()).then_some(text)
+    }
+
+    fn metadata(&self, kind: &str, name: &str, schema: &str) -> oracle::Result<String> {
+        let sql = "SELECT dbms_metadata.get_ddl(:1, :2, :3) FROM dual";
+        let text = self.db.query_row_as::<String>(sql, &[&kind, &name, &schema])?;
+        Ok(format!("{}\n", text.trim()))
+    }
+
+    /// The text as it was written. Oracle shows it to everybody who may run the object.
+    fn source(&self, schema: &str, name: &str, kind: &str) -> Result<Option<String>> {
+        let sql = "SELECT text FROM all_source WHERE owner = :1 AND name = :2 AND type = :3 ORDER BY line";
+        let lines = self.db.query_as::<Text>(sql, &[&schema, &name, &kind])?;
+        let text: String = lines.collect::<oracle::Result<Vec<_>>>()?.into_iter().flatten().collect();
+        Ok((!text.is_empty()).then(|| source::statement(&text, schema)))
+    }
+
+    fn names(&self, sql: &str, values: &[&dyn ToSql]) -> Result<Vec<String>> {
+        Ok(self.db.query_as::<String>(sql, values)?.collect::<oracle::Result<_>>()?)
+    }
+
+    fn explain(&self, sql: &str, id: &str) -> Result<Plan> {
+        self.db.execute(&format!("EXPLAIN PLAN SET STATEMENT_ID = '{id}' FOR {sql}"), &[])?;
+        let steps = "SELECT id, parent_id, operation, options, object_owner, object_name, object_alias, cost, cardinality, bytes,
+                            time, partition_start, partition_stop, access_predicates, filter_predicates
+                     FROM plan_table WHERE statement_id = :1 ORDER BY id";
+        let mut rows = Vec::new();
+        for row in self.db.query(steps, &[&id])? {
+            let row = row?;
+            let text = |i: usize| row.get::<_, Text>(i);
+            let mut title = text(2)?.unwrap_or_default();
+            if let Some(options) = text(3)? {
+                title.push_str(&format!(" {options}"));
+            }
+            if let Some(name) = text(5)? {
+                title.push_str(&format!(" on {name}"));
+            }
+            let mut notes = Vec::new();
+            let names = ["Owner", "", "Alias", "", "", "Bytes", "Expected seconds", "First partition", "Last partition", "Access", "Filter"];
+            for (i, name) in names.into_iter().enumerate().filter(|(_, name)| !name.is_empty()) {
+                if let Some(value) = text(4 + i)? {
+                    notes.push((name.to_string(), value));
+                }
+            }
+            let node = Node { title, cost: row.get::<_, Option<f64>>(7)?, rows: row.get::<_, Option<f64>>(8)?, notes, ..Node::default() };
+            rows.push((row.get::<_, i64>(0)?, row.get::<_, Option<i64>>(1)?, node));
+        }
+        let lines = self.db.query_as::<Text>("SELECT plan_table_output FROM TABLE(dbms_xplan.display('PLAN_TABLE', :1, 'ALL'))", &[&id])?;
+        let lines = lines.collect::<oracle::Result<Vec<_>>>()?;
+        let text = lines.into_iter().map(Option::unwrap_or_default).collect::<Vec<_>>().join("\n");
+        Ok(Plan { nodes: tree(rows), text, ..Plan::default() })
+    }
+}
+
+impl Session for Open {
+    fn server(&self) -> String {
+        format!("Oracle Database {}", self.version)
+    }
+
+    fn run(&mut self, sql: &str, sink: &mut dyn Sink) -> Result<Done> {
+        if !self.read_only {
+            return self.execute(sql, sink);
+        }
+        // Oracle has this only per transaction, as its first statement
+        self.db.rollback()?;
+        self.db.execute("SET TRANSACTION READ ONLY", &[])?;
+        let done = self.execute(sql, sink);
+        self.db.rollback()?;
+        done
+    }
+
+    fn canceller(&self) -> Arc<dyn Fn() -> Result<()> + Send + Sync> {
+        let db = self.db.clone();
+        Arc::new(move || Ok(db.break_execution()?))
+    }
+
+    fn in_transaction(&mut self) -> bool {
+        self.db.oci_attr::<TransactionInProgress>().unwrap_or(false)
+    }
+
+    fn commit(&mut self) -> Result<()> {
+        Ok(self.db.commit()?)
+    }
+
+    fn rollback(&mut self) -> Result<()> {
+        Ok(self.db.rollback()?)
+    }
+
+    fn schemas(&mut self) -> Result<(Vec<String>, Option<String>)> {
+        let names = self.db.query_as::<String>("SELECT username FROM all_users ORDER BY username", &[])?;
+        let current = self.db.query_row_as("SELECT sys_context('USERENV', 'CURRENT_SCHEMA') FROM dual", &[])?;
+        Ok((names.collect::<oracle::Result<_>>()?, Some(current)))
+    }
+
+    fn use_schema(&mut self, schema: &str) -> Result<()> {
+        self.db.execute(&format!("ALTER SESSION SET CURRENT_SCHEMA = {}", ferrit_driver::quote(schema)), &[])?;
+        Ok(())
+    }
+
+    fn objects(&mut self, schema: &str) -> Result<Vec<Object>> {
+        let sql = "SELECT object_name, object_type FROM all_objects
+                   WHERE owner = :1 AND object_type IN ('TABLE', 'VIEW', 'MATERIALIZED VIEW', 'INDEX', 'SEQUENCE',
+                                                        'PROCEDURE', 'FUNCTION', 'PACKAGE')
+                   ORDER BY object_name";
+        let mut objects = Vec::new();
+        for row in self.db.query_as::<(String, String)>(sql, &[&schema])? {
+            let (name, kind) = row?;
+            let kind = match kind.as_str() {
+                "VIEW" => ObjectKind::View,
+                "INDEX" => ObjectKind::Index,
+                "SEQUENCE" => ObjectKind::Sequence,
+                "PROCEDURE" => ObjectKind::Procedure,
+                "FUNCTION" => ObjectKind::Function,
+                "PACKAGE" => ObjectKind::Package,
+                // A materialized view is also listed as a table
+                "MATERIALIZED VIEW" => continue,
+                "TABLE" => ObjectKind::Table,
+                other => return Err(anyhow!("unknown kind of object: {other}")),
+            };
+            objects.push(Object { name, kind });
+        }
+        Ok(objects)
+    }
+
+    fn table_columns(&mut self, schema: &str, table: &str) -> Result<Vec<TableColumn>> {
+        let sql = "SELECT c.column_name,
+                          CASE WHEN c.data_type LIKE '%CHAR%'
+                                    THEN c.data_type || '(' || c.char_length || ')'
+                               WHEN c.data_type = 'NUMBER' AND c.data_precision IS NOT NULL
+                                    THEN 'NUMBER(' || c.data_precision || ',' || c.data_scale || ')'
+                               ELSE c.data_type END,
+                          c.nullable,
+                          (SELECT count(*) FROM all_constraints k JOIN all_cons_columns kc
+                             ON kc.owner = k.owner AND kc.constraint_name = k.constraint_name
+                           WHERE k.owner = c.owner AND k.table_name = c.table_name AND k.constraint_type = 'P'
+                             AND kc.column_name = c.column_name)
+                   FROM all_tab_columns c WHERE c.owner = :1 AND c.table_name = :2 ORDER BY c.column_id";
+        let rows = self.db.query_as::<(String, String, String, i64)>(sql, &[&schema, &table])?;
+        let mut columns = Vec::new();
+        for row in rows {
+            let (name, type_name, nullable, keys) = row?;
+            columns.push(TableColumn { name, type_name, nullable: nullable == "Y", primary_key: keys > 0 });
+        }
+        Ok(columns)
+    }
+    fn catalog(&mut self, schema: &str) -> Result<Vec<Table>> {
+        let sql = "SELECT table_name, column_name, data_type FROM all_tab_columns
+                   WHERE owner = :1 ORDER BY table_name, column_id";
+        let rows = self.db.query_as::<(String, String, String)>(sql, &[&schema])?;
+        Ok(tables(rows.collect::<oracle::Result<Vec<_>>>()?))
+    }
+
+    fn ddl(&mut self, schema: &str, name: &str, kind: ObjectKind) -> Result<String> {
+        // So that the statements end as a script needs it
+        self.db.execute("BEGIN dbms_metadata.set_transform_param(dbms_metadata.session_transform, 'SQLTERMINATOR', TRUE); END;", &[])?;
+        let mut what = metadata_kind(kind);
+        if kind == ObjectKind::Table {
+            let sql = "SELECT mview_name FROM all_mviews WHERE owner = :1 AND mview_name = :2";
+            if !self.names(sql, &[&schema, &name])?.is_empty() {
+                what = "MATERIALIZED_VIEW";
+            }
+        }
+        let mut ddl = match self.metadata(what, name, schema) {
+            Ok(ddl) => ddl,
+            Err(error) => {
+                // Other schemas need the role SELECT_CATALOG_ROLE, but their code is in ALL_SOURCE
+                let mut texts = Vec::new();
+                if matches!(kind, ObjectKind::Procedure | ObjectKind::Function | ObjectKind::Package) {
+                    texts.extend(self.source(schema, name, what)?);
+                    if kind == ObjectKind::Package {
+                        let body = self.source(schema, name, "PACKAGE BODY")?;
+                        texts.push(body.unwrap_or_else(|| "-- There is no package body, or the user may not see it.\n".into()));
+                    }
+                }
+                ensure!(texts.len() > usize::from(kind == ObjectKind::Package), "{error}");
+                return Ok(texts.join("\n"));
+            }
+        };
+        if matches!(kind, ObjectKind::Table | ObjectKind::View) {
+            // Indexes of constraints come with their constraint
+            let indexes = "SELECT i.index_name FROM all_indexes i WHERE i.table_owner = :1 AND i.table_name = :2 AND i.owner = i.table_owner
+                           AND i.index_type <> 'LOB' AND NOT EXISTS (SELECT 1 FROM all_constraints c
+                               WHERE c.owner = i.table_owner AND c.table_name = i.table_name AND c.index_name = i.index_name)
+                           ORDER BY i.index_name";
+            let triggers = "SELECT trigger_name FROM all_triggers WHERE table_owner = :1 AND table_name = :2 AND owner = table_owner
+                            ORDER BY trigger_name";
+            for (what, sql) in [("INDEX", indexes), ("TRIGGER", triggers)] {
+                for name in self.names(sql, &[&schema, &name])? {
+                    ddl.push_str(&format!("\n{}", self.metadata(what, &name, schema)?));
+                }
+            }
+            // An error means that there are no comments
+            let comments = "SELECT dbms_metadata.get_dependent_ddl('COMMENT', :1, :2) FROM dual";
+            if let Ok(comments) = self.db.query_row_as::<String>(comments, &[&name, &schema]) {
+                ddl.push_str(&format!("\n{}\n", comments.trim()));
+            }
+        }
+        Ok(ddl)
+    }
+
+    fn routines(&mut self, schema: &str, name: &str, kind: ObjectKind) -> Result<Vec<Routine>> {
+        let package = kind == ObjectKind::Package;
+        // Outside of packages the name is in OBJECT_NAME of ALL_ARGUMENTS too
+        let names = if package {
+            "SELECT procedure_name, NVL(overload, '0') FROM all_procedures
+             WHERE owner = :1 AND object_name = :2 AND object_type = 'PACKAGE' AND procedure_name IS NOT NULL ORDER BY subprogram_id"
+        } else {
+            "SELECT object_name, '0' FROM all_procedures
+             WHERE owner = :1 AND object_name = :2 AND object_type IN ('PROCEDURE', 'FUNCTION')"
+        };
+        let mut routines = Vec::new();
+        for row in self.db.query_as::<(String, String)>(names, &[&schema, &name])? {
+            let (name, overload) = row?;
+            let kind = if package { ObjectKind::Procedure } else { kind };
+            routines.push((overload, Routine { name, kind, parameters: Vec::new(), returns: None }));
+        }
+        let arguments = format!(
+            "SELECT object_name, NVL(overload, '0'), argument_name, position, in_out, defaulted,
+                    CASE WHEN type_name IS NULL THEN NVL(pls_type, data_type)
+                         ELSE type_owner || '.' || type_name || NVL2(type_subname, '.' || type_subname, '') END
+             FROM all_arguments WHERE owner = :1 AND {} = :2 AND {} data_level = 0 ORDER BY subprogram_id, sequence",
+            if package { "package_name" } else { "object_name" },
+            if package { "" } else { "package_name IS NULL AND" },
+        );
+        for row in self.db.query_as::<(String, String, Text, i64, String, String, Text)>(&arguments, &[&schema, &name])? {
+            let (name, overload, argument, position, direction, defaulted, type_name) = row?;
+            let Some((_, routine)) = routines.iter_mut().find(|(o, r)| *o == overload && r.name == name) else { continue };
+            // A procedure without parameters has one row without a type
+            let Some(type_name) = type_name else { continue };
+            match argument {
+                None if position == 0 => {
+                    routine.kind = ObjectKind::Function;
+                    routine.returns = Some(type_name);
+                }
+                None => {}
+                Some(name) => routine.parameters.push(Parameter {
+                    name,
+                    type_name,
+                    direction: if direction == "IN/OUT" { "in out".into() } else { direction.to_lowercase() },
+                    optional: defaulted == "Y",
+                }),
+            }
+        }
+        Ok(routines.into_iter().map(|(_, routine)| routine).collect())
+    }
+
+    fn activity(&mut self) -> Result<Activity> {
+        let sql = "SELECT s.sid || ',' || s.serial#, TO_CHAR(s.sid), s.username, s.schemaname, s.program, s.machine, s.status,
+                          CASE WHEN s.wait_class <> 'Idle' AND s.state = 'WAITING' THEN s.event END, s.last_call_et,
+                          (t.start_date - SYSDATE) * -86400, q.sql_text, TO_CHAR(s.blocking_session)
+                   FROM v$session s LEFT JOIN v$transaction t ON t.addr = s.taddr
+                   LEFT JOIN v$sql q ON q.sql_id = NVL(s.sql_id, s.prev_sql_id) AND q.child_number = NVL(s.sql_child_number, s.prev_child_number)
+                   WHERE s.type = 'USER' AND s.sid <> sys_context('USERENV', 'SID') ORDER BY s.sid";
+        let rows = self.db.query(sql, &[]).context("seeing the sessions needs a right to read V$SESSION, such as the role SELECT_CATALOG_ROLE")?;
+        let mut sessions = Vec::new();
+        for row in rows {
+            let row = row?;
+            let text = |i: usize| Ok::<_, oracle::Error>(row.get::<_, Text>(i)?.unwrap_or_default());
+            let state = text(6)?;
+            sessions.push(Peer {
+                key: text(0)?, id: text(1)?, user: text(2)?, database: text(3)?, program: text(4)?, client: text(5)?,
+                active: state == "ACTIVE",
+                state: state.to_lowercase(),
+                waits: row.get(7)?,
+                seconds: row.get(8)?,
+                transaction_seconds: row.get(9)?,
+                sql: row.get(10)?,
+                blocked_by: row.get::<_, Text>(11)?.into_iter().collect(),
+                locks: Vec::new(),
+            });
+        }
+        let locks = "SELECT TO_CHAR(l.session_id), o.owner || '.' || o.object_name,
+                            DECODE(l.locked_mode, 1, 'null', 2, 'row share', 3, 'row exclusive', 4, 'share', 5, 'share row exclusive', 6, 'exclusive', 'none')
+                     FROM v$locked_object l JOIN all_objects o ON o.object_id = l.object_id";
+        let locks = self.db.query_as::<(String, String, String)>(locks, &[]).and_then(|rows| rows.collect::<oracle::Result<Vec<_>>>());
+        let note = locks.as_ref().err().map(|error| format!("The locks are not known: {error}"));
+        for (id, object, mode) in locks.unwrap_or_default() {
+            if let Some(peer) = sessions.iter_mut().find(|peer| peer.id == id) {
+                peer.locks.push(Lock { object, mode, granted: true });
+            }
+        }
+        Ok(Activity { sessions, note })
+    }
+
+    fn stop_session(&mut self, key: &str, disconnect: bool) -> Result<()> {
+        ensure!(key.chars().all(|c| c.is_ascii_digit() || c == ','), "this is no session");
+        let sql = if disconnect { format!("ALTER SYSTEM KILL SESSION '{key}' IMMEDIATE") } else { format!("ALTER SYSTEM CANCEL SQL '{key}'") };
+        self.db.execute(&sql, &[])?;
+        Ok(())
+    }
+
+    fn plan(&mut self, sql: &str, measure: bool) -> Result<Plan> {
+        ensure!(!measure, "Ferrit cannot measure plans of Oracle yet");
+        ensure!(source::is_single(sql), "a plan is made for one statement at a time");
+        // The steps go into a table, which counts as a change of the transaction
+        let was_open = self.in_transaction();
+        if was_open {
+            self.db.execute("SAVEPOINT ferrit_plan", &[])?;
+        }
+        let plan = self.explain(sql, "ferrit");
+        if was_open {
+            self.db.execute("ROLLBACK TO SAVEPOINT ferrit_plan", &[])?;
+        } else {
+            self.db.rollback()?;
+        }
+        plan
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn addresses() {
+        let mut target = Target { host: "db1".into(), database: "ORCL".into(), ..Target::default() };
+        assert_eq!(address(&target), "//db1:1521/ORCL");
+        target.port = 1522;
+        assert_eq!(address(&target), "//db1:1522/ORCL");
+        target.host.clear();
+        assert_eq!(address(&target), "ORCL");
+    }
+}
