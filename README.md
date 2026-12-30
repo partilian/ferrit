@@ -4,6 +4,9 @@ Ferrit is a small, fast database IDE for Oracle, PostgreSQL, MySQL, MariaDB and
 SQLite: connect, write SQL, run it, look at the rows and at the schema. It is written in Rust with
 [Tauri](https://tauri.app).
 
+**[partilian.github.io/ferrit](https://partilian.github.io/ferrit/)** has a demo of sessions that
+wait for each other, and the [user guide](https://partilian.github.io/ferrit/guide.html).
+
 <picture><source media="(prefers-color-scheme: dark)" srcset="docs/window-dark.png"><img src="docs/window-light.png" alt="The window of Ferrit: connections and tables on the left, a query in the editor and its rows below" width="800"></picture>
 
 The shop in the picture is invented.

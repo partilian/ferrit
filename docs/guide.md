@@ -1,0 +1,394 @@
+# Ferrit user guide
+
+Ferrit is a small, fast database IDE for Windows: you connect, write SQL, look at the
+rows, and find out what the database is doing.
+
+This guide installs it, makes the first connection, and goes through everything you can
+do. The shop on the screens is invented.
+
+- [Install](#install)
+- [Connect](#connect)
+- [Look around](#look-around)
+- [Write and run SQL](#write-and-run-sql)
+- [Work with the result](#work-with-the-result)
+- [Export](#export)
+- [Transactions](#transactions)
+- [Protection against mistakes](#protection-against-mistakes)
+- [Why is it slow?](#why-is-it-slow)
+- [How was it created?](#how-was-it-created)
+- [Who waits for whom?](#who-waits-for-whom)
+- [Compare two schemas](#compare-two-schemas)
+- [Snippets](#snippets)
+- [History and settings](#history-and-settings)
+- [Keys](#keys)
+- [About each database](#about-each-database)
+- [Where your data is](#where-your-data-is)
+- [Build it from Git](#build-it-from-git)
+- [Update and remove](#update-and-remove)
+- [Troubleshooting](#troubleshooting)
+- [What it cannot do](#what-it-cannot-do)
+
+## Install
+
+You need Windows 11, 64-bit. Rights of an administrator are not needed.
+
+**1. Download and unpack.** Take the zip file from the
+[release page](https://github.com/partilian/ferrit/releases/latest), or use PowerShell.
+Choose a folder that can stay.
+
+```
+Invoke-WebRequest https://github.com/partilian/ferrit/releases/download/v0.4.0/ferrit-0.4.0-x86_64-windows.zip -OutFile ferrit.zip
+Get-FileHash ferrit.zip
+Expand-Archive ferrit.zip .
+cd ferrit-0.4.0-x86_64-windows
+```
+
+The release page shows the SHA-256 of the file. It has to be the same as the one from
+`Get-FileHash`.
+
+**2. Start it.**
+
+```
+.\ferrit.exe
+```
+
+The program is not signed, so Windows may warn about an unknown publisher.
+`WebView2Loader.dll` has to stay next to `ferrit.exe`.
+
+## Connect
+
+Click on the plus sign above the connections.
+
+![The form for a new connection](images/connect.png)
+
+| Field | What to enter |
+|---|---|
+| Host, Port | An empty port is the usual one of the database |
+| Database | For Oracle the service, for SQLite a file that exists |
+| Password | Kept in Windows Credential Manager. With "Ask for the password every time" it is not kept |
+| Encryption | "If the server offers it" does not check who the server is. Only "Always, and check the certificate" does |
+| Folder | Connections with the same folder are listed together |
+| Color | The frame of the window has this color while you work with the connection |
+| This is a production database | Red, more questions, and changes wait for Commit |
+| Read-only | Ferrit runs only queries |
+| Commit after every statement | Switched off, changes wait for Commit or Rollback |
+
+"Test connection" tries it without saving. Then save, and open the connection with a
+double click in the list.
+
+You can have several connections open. The line at the top says where you are, and for
+production it says so in red.
+
+## Look around
+
+The tree on the left has the schemas of the database with their tables, views, indexes,
+sequences, procedures, functions and packages. Open a table to see its columns. A double
+click on a table shows its first rows, and the right mouse button has everything else.
+
+**Choose the schemas.** The number at a connection, such as "3 of 5", opens a list of all
+schemas. What you switch off disappears from the tree, from the schema list at the top and
+from the completion. It still works in statements, and new schemas are always shown.
+
+![The list of schemas with two of them switched off](images/schemas.png)
+
+**Search.** `Ctrl+K` looks for tables, views and code in the shown schemas of all open
+connections.
+
+![Everything with "order" in its name, in two connections](images/search.png)
+
+**Refresh.** Ferrit notices what you change in it. For the changes of others, choose
+"Refresh" at the connection.
+
+`Ctrl+B` hides the sidebar when you need the room.
+
+## Write and run SQL
+
+`Ctrl+Enter` runs the statement under the cursor, or what you have selected. `F5` runs all
+statements one after another and stops at the first error.
+
+![A query and its rows](images/query.png)
+
+- **Completion** opens while you type, or with `Ctrl+Space`. After `o.` it offers the columns
+  of the table that `o` stands for.
+- **Format** arranges the statements and changes nothing but spaces.
+- **Cancel** with `Ctrl+.` stops the statement on the server.
+- **Messages** has the answers and the errors, with the line of the statement.
+
+![Completion of the columns of a table with an alias](images/completion.png)
+
+**Tabs.** Each tab has a session and a transaction of its own, so a long query in one does not
+hold up another. Open one with `Ctrl+T`. The texts are still there after a restart, and
+`Ctrl+Shift+T` brings back a tab that you have closed.
+
+A tab connects with the first statement it runs, and holds that connection until you close
+it. On a server with few connections, close the tabs you do not need.
+
+## Work with the result
+
+Ferrit reads the first 500 rows, and more as you scroll. The number is in the settings.
+
+- **Select** cells with the mouse, or with `Shift` and the arrow keys. `Ctrl+C` copies them for a
+  spreadsheet.
+- **A long value** opens completely with a double click.
+- **Sort** with a click on the name of a column: rising, falling, and back.
+- **Filter** with a text in "Filter rows", or with the right mouse button: "Only rows with this
+  value" and "Without this value".
+- **Copy as INSERT** makes statements out of the selected cells. If the query reads more than one
+  table, put in the name of the table yourself.
+
+![Rows with "gift", sorted by the total, and the menu of a cell](images/filter.png)
+
+Sort and filter know only the rows that are loaded. If the query has more, Ferrit says so,
+and "Load more" fetches up to 200,000 at a time.
+
+## Export
+
+The arrow at the top saves **all** rows of the query, not only those you see, and in the order
+of the database.
+
+![The choice of the file format](images/export.png)
+
+Excel gets numbers with up to 15 digits as numbers, and longer ones as text, because it would
+change their last digits. In CSV an empty field is NULL and `""` is an empty text.
+
+The export reads the open query to its end. After it the table keeps the rows it has; run
+the query again to scroll further.
+
+## Transactions
+
+With "Commit after every statement" switched off, the first change opens a transaction. The tab
+says "not committed", and the changes wait for **Commit** or **Rollback** at the top. Ferrit
+asks before it throws them away with a tab, a connection or the window.
+
+Remember that an open transaction holds its locks. If you go to lunch, others may wait.
+
+- PostgreSQL ends the whole transaction after an error. Then only a rollback helps, and Ferrit
+  says so.
+- MySQL, MariaDB and Oracle commit when you create, change or drop a table. That is how these
+  databases work.
+
+## Protection against mistakes
+
+![Ferrit asks before a DELETE without WHERE](images/confirm.png)
+
+- Ferrit asks before an `UPDATE` or `DELETE` without `WHERE` and before `TRUNCATE`, on every
+  connection.
+- On production it also asks before `DROP`, `ALTER`, `GRANT` and other changes to the structure
+  or the rights.
+- A read-only connection runs only queries, and the server refuses changes too.
+
+Ferrit reads the text of a statement. It cannot see what a function, a `DO` block or dynamic
+SQL is going to do. This protects you from mistakes, not from people: for that, give the
+database user only the rights it needs.
+
+## Why is it slow?
+
+Put the cursor on a statement and press `Ctrl+E`. Nothing runs: the database says how it
+**would** run the statement, and what it expects.
+
+**Run and measure** runs the statement and adds the real rows and times. The share in the
+last column shows where the time goes. Click on a step for its details.
+
+![A measured plan: more than half of the time is one step](images/plan.png)
+
+Look for two things: a step with a large share, and a remark such as "50 times more rows than
+expected". The second one often means that the statistics of a table are old.
+
+Measuring a change runs it and its triggers, and then rolls it back. Ferrit asks first. Until
+then it holds its locks, and used numbers of sequences stay used.
+
+| Database | Plan | Run and measure |
+|---|---|---|
+| PostgreSQL | yes | yes |
+| MySQL, MariaDB | yes | only queries; MySQL from 8.0.18 |
+| Oracle | yes | not yet |
+| SQLite | yes, without costs | not possible |
+
+## How was it created?
+
+Choose "Open DDL" at an object. The statements that create it open in a new tab, with the
+indexes, constraints, triggers and comments of a table.
+
+![The statements that create a table](images/ddl.png)
+
+PostgreSQL has no command for this, so Ferrit puts tables together from the catalog. Owner,
+privileges and row security are left out.
+
+**Procedures and packages** of Oracle and MySQL show their parameters in the tree. "Call" writes
+a call into a new tab for you to fill in. What a block prints with `DBMS_OUTPUT` is under
+Messages, and so are the errors if an object does not compile.
+
+## Who waits for whom?
+
+"Sessions" at the bottom of the sidebar shows what the server is doing. Those who hold up others
+are at the top, and those who wait stand below them.
+
+![Session 100 waits for session 98](images/sessions.png)
+
+Here session 98 has changed an order and not committed. It does nothing any more, but it
+holds the lock, and the nightly report waits.
+
+1. Click on the session to see its statement, its locks and how long its transaction is open.
+2. Find out who it belongs to. Often a commit in a forgotten window is all it takes.
+3. **Stop statement** ends only what a session runs now. A session that holds a lock and does
+   nothing has no statement to stop.
+4. **End session** closes its connection and rolls its transaction back.
+
+Ferrit asks before both, and writes them into the history. Read-only connections show the
+list, but stop nothing. The list is refreshed every 5 seconds. Your own tabs are in it too, as
+the program "Ferrit".
+
+| Database | What you need to see everything |
+|---|---|
+| PostgreSQL | the role `pg_read_all_stats` |
+| MySQL, MariaDB | the right `PROCESS`, and access to the schema `sys` |
+| Oracle | the right to read `V$SESSION`, such as the role `SELECT_CATALOG_ROLE` |
+
+## Compare two schemas
+
+Choose "Compare" at a schema, or "Compare schemas" at the bottom. Pick the two sides and
+click on "Compare". They can be on different servers, but have to be the same kind of database.
+
+![The table orders is different on staging](images/compare.png)
+
+Lines with a minus are only on the left, lines with a plus only on the right. The comparison
+changes nothing and does not look at the data.
+
+**Open script** writes statements that bring the right side closer to the left:
+
+- What is missing on the right is created.
+- Views and code that differ are replaced, where the database can do that.
+- Tables that differ, and objects that are only on the right, are named in comments. Changing or
+  dropping them could lose data, so that stays your decision.
+
+Read the script before you run it. If the schemas have different names, Ferrit replaces the
+name in the text, and a table alias with the same name would be replaced too.
+
+## Snippets
+
+Type `sel`, `cnt`, `upd` or another short name in the editor and choose it from the
+suggestions. `Tab` goes from one place to fill in to the next.
+
+![The list of snippets](images/snippets.png)
+
+"Snippets" at the bottom of the sidebar has the list. Add your own there; if you have selected
+a statement before, it is already filled in. `${table}` is a place to fill in, and places with
+the same name are filled in together.
+
+```
+SELECT ${column}, count(*) FROM ${table} GROUP BY ${column};
+```
+
+## History and settings
+
+**History** has the last 10,000 statements with their time, duration and errors. Search in it, and
+put a statement back into the editor with "Insert".
+
+The sign with the two sliders opens the **settings**: light or dark, the size of the text, the
+number of rows that are read at once, and the folder of the Oracle client.
+
+## Keys
+
+| Keys | |
+|---|---|
+| `Ctrl+Enter` | Run the selection or the statement under the cursor |
+| `F5` | Run all statements |
+| `Ctrl+E` | Plan of the statement under the cursor |
+| `Ctrl+.` | Cancel |
+| `Ctrl+Space` | Complete |
+| `Ctrl+Shift+F` | Format the selection, or everything |
+| `Ctrl+K` | Search tables and code |
+| `Ctrl+Shift+L` | Filter the rows of the result |
+| `Ctrl+B` | Hide or show the sidebar |
+| `Ctrl+T`, `Ctrl+W` | New tab, close it |
+| `Ctrl+Shift+T` | Open the last closed tab again |
+| `Ctrl+Tab`, `Ctrl+Shift+Tab` | Next and previous tab |
+
+## About each database
+
+**PostgreSQL** is the one Ferrit is tested with. `COPY` with `STDIN` or `STDOUT` is not supported.
+
+**SQLite** opens files that exist, and does not create new ones. There are no sessions to show.
+
+**Oracle has not been tried on a real server yet.** It needs the 64-bit
+[Oracle Instant Client](https://www.oracle.com/database/technologies/instant-client/winx64-64-downloads.html),
+"Basic" or "Basic Light". Unpack it and choose its folder in the settings. Enter host, port and
+service, or leave the host empty and enter a name from `tnsnames.ora`. PL/SQL blocks end with a
+line that contains only `/`, as in SQL*Plus.
+
+**MySQL and MariaDB have not been tried on a real server yet.** `DELIMITER` lines work, but you do
+not need them. Of a procedure with several results Ferrit shows the first one. With "Commit after
+every statement" switched off, a query that calls a function which writes is committed at once.
+
+If you try one of these, [say how it went](https://github.com/partilian/ferrit/issues). That
+helps, also when everything works.
+
+## Where your data is
+
+| What | Where |
+|---|---|
+| Connections, history, snippets, settings | `%APPDATA%\io.github.partilian.ferrit` |
+| Texts of the tabs | `%LOCALAPPDATA%\io.github.partilian.ferrit` |
+| Passwords | Windows Credential Manager |
+
+The history and the tabs are plain text. If you type a password into a statement, it stays there
+until you clear the history and delete it from the tab.
+
+## Build it from Git
+
+You need [Rust](https://rustup.rs), [Node.js](https://nodejs.org) and a C compiler, for example
+MinGW-w64 from [WinLibs](https://winlibs.com) for the Rust toolchain `x86_64-pc-windows-gnu`.
+
+```
+git clone https://github.com/partilian/ferrit
+cd ferrit
+.\build-release.ps1
+```
+
+The program is then `target\release\ferrit.exe`. The
+[README](https://github.com/partilian/ferrit#build) says how to run the tests and what is in
+which folder.
+
+## Update and remove
+
+**Update:** close Ferrit, unpack the new version, and start it. Connections, tabs and history stay,
+because they are not in the folder of the program.
+
+**Remove:** first delete your connections in Ferrit, which deletes their passwords too. Then close
+it, and delete its folder and the two folders from [Where your data is](#where-your-data-is).
+
+## Troubleshooting
+
+**The program does not start.** Check that `WebView2Loader.dll` is next to `ferrit.exe`, and that you
+have unpacked the zip file instead of starting the program inside it. Ferrit needs the
+[WebView2 Runtime](https://developer.microsoft.com/microsoft-edge/webview2/), which Windows 11
+has.
+
+**"No connection could be made because the target machine actively refused it".** Nothing listens at
+this host and port. Check both, and whether the server accepts connections from other computers.
+
+**The password is wrong, but it was right before.** Choose "Edit" at the connection and enter the new one. An
+empty field means that the saved password stays.
+
+**A table is missing in the tree.** Look at the number at the connection: its schema may be switched
+off. If somebody else has just created the table, choose "Refresh".
+
+**"Nothing was committed: a statement of this transaction failed".** PostgreSQL has given up the
+transaction. Roll back and run the statements again.
+
+**The table stops at some row.** Its query was closed, for example by an export or a plan. Run it
+again.
+
+**"Oracle Instant Client was not found".** Choose its folder in the settings. It has to be the 64-bit
+version.
+
+Something else? [Report it](https://github.com/partilian/ferrit/issues), and leave out names
+and data that you do not want to make public.
+
+## What it cannot do
+
+- Change values in the table. Write an `UPDATE` instead.
+- Run on macOS or Linux. The code is written with them in mind, but nobody has tried.
+- Install itself or update itself.
+- Connect through an SSH tunnel. Open the tunnel yourself and connect to `localhost`.
+- Measure plans of Oracle.

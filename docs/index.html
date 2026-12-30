@@ -1,0 +1,689 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Ferrit: see what your database is doing</title>
+<meta name="description" content="Ferrit is a small, fast database IDE for Windows: SQL with completion, plans as a tree, sessions with their locks, and a comparison of two schemas.">
+<meta name="theme-color" content="#050505">
+<meta property="og:title" content="Ferrit">
+<meta property="og:description" content="See what your database is doing.">
+<meta property="og:type" content="website">
+<meta property="og:url" content="https://partilian.github.io/ferrit/">
+<meta property="og:image" content="https://partilian.github.io/ferrit/window-dark.png">
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 9 9'%3E%3Crect width='9' height='9' fill='%23000'/%3E%3Cg fill='none' stroke-width='.85' stroke-linecap='round' stroke-dasharray='0 1' stroke='%23f0ebe4'%3E%3Cpath d='M2.5 1.5h4.1M1.5 2.5h6.1M2.5 3.5h4.1M1.5 7.1h6.1M2.5 8.1h4.1'/%3E%3Cpath stroke='%23ff8b3d' d='M1.5 4.8h6.1M2.5 5.8h4.1'/%3E%3C/g%3E%3C/svg%3E">
+<style>
+:root {
+  --night: #020202; --sand: #d8d0c7; --dust: #a49c93; --line: #35322f; --stone: #1f1e1d; --pebble: #2b2a28;
+  --ember: #ff8b3d; --panel: #0d0c0b; --bone: #f0ebe4;
+  --mono: ui-monospace, SFMono-Regular, Menlo, Consolas, "DejaVu Sans Mono", monospace;
+  --edge: clamp(18px, 5.6vw, 82px);
+  color-scheme: dark;
+}
+* { box-sizing: border-box; }
+html { scroll-behavior: smooth; background: var(--night); }
+body { margin: 0; color: var(--sand); font: 400 18px/1.55 "Helvetica Neue", Helvetica, Arial, sans-serif; -webkit-font-smoothing: antialiased; overflow-x: clip; }
+/* film grain over everything */
+body::before {
+  content: ""; position: fixed; inset: 0; z-index: 5; pointer-events: none; opacity: .085; will-change: transform;
+  background: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='240' height='240'%3E%3Cfilter id='n'%3E%3CfeTurbulence type='fractalNoise' baseFrequency='.85' numOctaves='2' stitchTiles='stitch'/%3E%3CfeColorMatrix values='0 0 0 0 .85 0 0 0 0 .8 0 0 0 0 .75 0 0 0 2.4 -1.15'/%3E%3C/filter%3E%3Crect width='240' height='240' filter='url(%23n)'/%3E%3C/svg%3E");
+}
+.wrap { max-width: 1180px; margin: 0 auto; padding: 0 var(--edge); }
+a { color: inherit; text-decoration-color: var(--ember); text-decoration-thickness: 1px; text-underline-offset: 5px; }
+a:hover { color: var(--ember); }
+button { font: inherit; color: inherit; cursor: pointer; }
+code { font-family: var(--mono); font-size: .9em; }
+:focus-visible { outline: 2px solid var(--ember); outline-offset: 4px; border-radius: 4px; }
+p { margin: 0 0 1em; }
+h2 { font-weight: 400; font-size: clamp(44px, 8.2vw, 112px); line-height: .98; letter-spacing: -.05em; margin: 0; text-wrap: balance; }
+section, section.wrap { padding-top: clamp(110px, 15vw, 210px); }
+.beside { margin: 26px 0 0 min(42%, 420px); max-width: 25em; font-size: clamp(18px, 1.6vw, 21px); line-height: 1.45; }
+.round { display: grid; place-items: center; width: clamp(118px, 12.5vw, 172px); aspect-ratio: 1; border-radius: 50%; border: 0; background: var(--pebble); color: var(--bone); font-size: 17px; line-height: 1.25; text-align: center; text-decoration: none; transition: background .25s, color .25s, transform .25s; padding: 12px; }
+.round:hover { background: var(--ember); color: #1a0d04; transform: scale(1.05); }
+.round.hot { background: var(--ember); color: #1a0d04; }
+.round.hot:hover { background: var(--bone); }
+
+/* fixed corners */
+.logo { position: absolute; z-index: 7; left: var(--edge); top: 36px; }
+.logo svg { display: block; height: 36px; width: auto; max-width: 48vw; }
+.open { position: fixed; z-index: 7; right: var(--edge); top: 32px; display: flex; align-items: center; gap: 10px; min-height: 46px; padding: 0 24px; border: 0; border-radius: 30px; background: var(--pebble); color: var(--bone); font-size: 16px; }
+.open:hover { background: var(--ember); color: #1a0d04; }
+.open::before { content: ""; width: 14px; height: 9px; border: solid currentColor; border-width: 1.5px 0; }
+dialog { position: fixed; inset: 0 0 0 auto; width: min(480px, 100vw); height: 100dvh; max-height: none; max-width: none; margin: 0; border: 0; padding: 108px var(--edge) 40px; background: var(--stone); color: var(--sand); overflow-y: auto; }
+dialog::backdrop { background: rgb(0 0 0 / .6); }
+dialog[open] { animation: slide .35s cubic-bezier(.2, .8, .2, 1); }
+@keyframes slide { from { transform: translateX(60px); opacity: 0; } }
+dialog a { display: block; font-size: clamp(34px, 5vw, 46px); letter-spacing: -.035em; line-height: 1.32; text-decoration: none; }
+dialog .away { margin-top: 34px; padding-top: 24px; border-top: 1px solid var(--line); }
+dialog .away a { font-size: 20px; letter-spacing: 0; line-height: 1.9; }
+dialog button { position: absolute; right: var(--edge); top: 32px; min-height: 46px; padding: 0 24px; border: 0; border-radius: 30px; background: var(--pebble); color: var(--bone); font-size: 16px; }
+
+/* the first screen */
+.hero { position: relative; height: 100svh; min-height: 620px; max-height: 1180px; overflow: hidden; }
+.hero canvas { position: absolute; inset: 0; width: 100%; height: 100%; }
+.ip { position: absolute; left: 0; top: 0; z-index: 1; font: 650 clamp(15px, 1.7vw, 22px)/1 var(--mono); color: var(--ember); white-space: nowrap; will-change: transform; }
+.holder { position: absolute; z-index: 3; left: 0; top: 37%; display: flex; align-items: center; gap: 22px; padding: 14px 14px 14px var(--edge); background: var(--pebble); border-radius: 0 60px 60px 0; color: var(--bone); font-size: 17px; line-height: 1.25; }
+.holder b { font: 650 17px/1.25 var(--mono); }
+.holder span { display: grid; place-items: center; width: 62px; height: 62px; border-radius: 50%; background: var(--ember); }
+.pitch { position: absolute; z-index: 3; right: var(--edge); top: 25%; width: min(290px, 25vw); font-size: clamp(18px, 1.65vw, 23px); line-height: 1.32; color: var(--bone); }
+.pitch svg { display: block; width: 24px; margin-bottom: 22px; }
+.pitch p { margin-bottom: 26px; }
+.tape { overflow: hidden; white-space: nowrap; user-select: none; }
+.tape > div { display: inline-flex; will-change: transform; }
+.hero .tape { position: absolute; z-index: 2; left: 0; right: 0; bottom: clamp(26px, 6vh, 70px); }
+h1 { margin: 0; font: inherit; letter-spacing: inherit; }
+.hero .tape { font-size: clamp(88px, 15.5vw, 252px); line-height: 1.12; letter-spacing: -.055em; color: var(--sand); }
+.tape span { padding-right: .22em; }
+
+/* the list that opens */
+.list { margin-top: clamp(50px, 7vw, 96px); border-bottom: 1px solid var(--line); }
+.list details { border-top: 1px solid var(--line); }
+.list summary { display: flex; align-items: center; justify-content: space-between; gap: 24px; padding: clamp(18px, 2.6vw, 36px) 0; cursor: pointer; list-style: none; font-size: clamp(30px, 5.3vw, 72px); line-height: 1.06; letter-spacing: -.045em; transition: color .2s; }
+.list summary::-webkit-details-marker { display: none; }
+.list summary:hover { color: var(--bone); }
+.plus { position: relative; flex: none; width: clamp(42px, 4.2vw, 58px); aspect-ratio: 1; border-radius: 50%; background: var(--ember); }
+.plus::before, .plus::after { content: ""; position: absolute; left: 50%; top: 50%; width: 34%; height: 2px; margin: -1px 0 0 -17%; background: #1a0d04; transition: transform .25s; }
+.plus::after { transform: rotate(90deg); }
+details[open] .plus::after { transform: rotate(0); }
+.list details > div { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1.4fr); gap: 30px; align-items: start; padding: 4px 90px 46px 0; font-size: clamp(18px, 1.7vw, 22px); line-height: 1.5; }
+.list details p { margin: 0; }
+.list details svg { height: clamp(70px, 8vw, 116px); width: auto; }
+
+/* words that light up */
+.manifest { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 40px 70px; align-items: end; }
+.manifest p { margin: 0; font-size: clamp(29px, 4.5vw, 62px); line-height: 1.12; letter-spacing: -.04em; }
+.manifest i { font-style: normal; transition: opacity .3s; }
+
+/* the demo */
+.stage { position: relative; height: clamp(300px, 34vw, 440px); margin-top: 44px; overflow: hidden; }
+.stage canvas { position: absolute; inset: 0; width: 100%; height: 100%; }
+.nodes { display: grid; grid-template-columns: repeat(3, 1fr); gap: 0 clamp(8px, 3vw, 40px); text-align: center; }
+.nodes b { display: block; font: 650 clamp(15px, 1.7vw, 19px)/1.3 var(--mono); color: var(--bone); }
+.nodes .state { display: block; font: 15px/1.5 var(--mono); color: var(--dust); margin-bottom: 14px; }
+.nodes .master .state { color: var(--ember); }
+.acts { display: flex; justify-content: center; flex-wrap: wrap; gap: 8px; }
+.act { min-height: 46px; padding: 6px 20px; font-size: 16px; line-height: 1.2; background: none; border: 1px solid #4a4642; border-radius: 30px; transition: background .2s, color .2s; }
+.act:hover:not(:disabled) { background: var(--ember); border-color: var(--ember); color: #1a0d04; }
+.act[aria-pressed=true] { background: var(--pebble); }
+.act:disabled { opacity: .35; cursor: default; }
+.why { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1.12fr); gap: 34px 70px; align-items: start; padding-top: clamp(50px, 6vw, 84px); }
+.now { font-size: clamp(27px, 3.4vw, 44px); line-height: 1.12; letter-spacing: -.035em; margin: 0; min-height: 4.6em; }
+.now em { font-style: normal; color: var(--ember); }
+.term { background: var(--panel); border: 1px solid var(--line); border-radius: 14px; font: 13.7px/1.65 var(--mono); overflow: hidden; color: var(--bone); }
+.term pre { margin: 0; padding: 17px 19px; white-space: pre-wrap; overflow-wrap: anywhere; font: inherit; }
+
+/* a column of dots is a twentieth of a second */
+.times { margin-top: clamp(50px, 7vw, 96px); --u: clamp(7px, 1.02vw, 13px); }
+.times > div { display: grid; grid-template-columns: minmax(0, 1fr) calc(var(--u) * 37) 3.4em; gap: 0 36px; align-items: center; padding: clamp(15px, 2vw, 27px) 0; border-top: 1px solid var(--line); font-size: clamp(27px, 3.7vw, 50px); line-height: 1.1; letter-spacing: -.04em; transition: color .2s; }
+.times > div:last-child { border-bottom: 1px solid var(--line); }
+.times > div:hover { color: var(--bone); }
+.times output { text-align: right; font-variant-numeric: tabular-nums; }
+.bar { position: relative; height: calc(var(--u) * 3); }
+.bar::before, .bar i { content: ""; position: absolute; inset: 0; background: radial-gradient(circle at center, var(--c) 33%, transparent 38%) 0 0 / var(--u) var(--u); }
+.bar::before { --c: #1f1c1a; }
+.bar i { --c: var(--ember); right: auto; width: calc(var(--n) * var(--u)); }
+.run i { animation: grow calc(var(--n) * .06s) steps(var(--n)) both; }
+@keyframes grow { from { width: 0; } }
+.note { max-width: 42em; color: var(--dust); font-size: 17px; margin: 30px 0 0; }
+
+/* screens that move with the page */
+.film { overflow: hidden; background: transparent; }
+.film > div { display: flex; gap: 34px; width: max-content; margin-bottom: 34px; will-change: transform; }
+.card { width: clamp(320px, 41vw, 620px); aspect-ratio: 1.42; display: grid; place-items: center; background: var(--back); overflow: hidden; }
+.card img { display: block; width: 87%; height: auto; border-radius: 10px; box-shadow: 0 18px 40px rgb(0 0 0 / .3); }
+
+.words blockquote { margin: 0; font-size: clamp(34px, 5.8vw, 82px); line-height: 1.05; letter-spacing: -.048em; }
+.words blockquote::before { content: "What your server will tell you"; display: inline-block; width: 50%; min-width: 9em; vertical-align: .55em; font-size: 18px; letter-spacing: 0; line-height: 1.3; color: var(--dust); }
+.words figcaption { margin-top: 34px; display: flex; align-items: center; gap: 18px; }
+.words figure { margin: 0; }
+.words figcaption svg { width: 62px; height: 62px; padding: 15px; border-radius: 50%; background: var(--ember); }
+.words figcaption small { display: block; font-size: 16px; color: var(--dust); }
+
+.install { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1.35fr); gap: 50px 80px; }
+.install > div { position: sticky; top: 110px; align-self: start; }
+.install h2, .plain h2 { font-size: clamp(42px, 6vw, 84px); }
+.install > div p { margin: 28px 0 0; }
+.steps { counter-reset: s; list-style: none; margin: 0; padding: 0; }
+.steps > li { counter-increment: s; margin-bottom: 52px; }
+.steps h3 { margin: 0 0 4px; font-size: 30px; font-weight: 400; letter-spacing: -.03em; color: var(--bone); }
+.steps h3::before { content: counter(s) ". "; color: var(--ember); }
+.steps p { color: var(--dust); margin: 0 0 16px; }
+.code { position: relative; }
+.code pre { padding-right: 92px; }
+.copy { position: absolute; right: 9px; top: 8px; min-height: 32px; padding: 3px 14px; font-size: 13px; line-height: 1; background: var(--pebble); border: 0; border-radius: 20px; color: var(--bone); }
+.copy:hover { background: var(--ember); color: #1a0d04; }
+
+.compare { width: 100%; border-collapse: collapse; table-layout: fixed; margin-top: 56px; font: clamp(12.5px, 1.4vw, 17px)/1.5 var(--mono); }
+.compare th { text-align: left; font-weight: 400; padding: 0 16px 16px 0; color: var(--dust); }
+.compare td { padding: 11px 16px 11px 0; border-top: 1px solid var(--line); white-space: pre-wrap; overflow-wrap: anywhere; vertical-align: top; color: var(--dust); }
+.compare td + td { color: var(--bone); } .compare th + th { color: var(--ember); }
+.compare tbody tr:hover td + td { color: var(--ember); }
+.plain { display: grid; grid-template-columns: minmax(0, 1.2fr) minmax(0, 1fr); gap: 40px 80px; }
+.plain p { font-size: clamp(18px, 1.6vw, 21px); }
+.plain ul { padding: 0; margin: 10px 0 0; list-style: none; font-size: clamp(19px, 1.9vw, 25px); letter-spacing: -.015em; }
+.plain li { padding: 13px 0; border-top: 1px solid var(--line); }
+
+/* the end */
+footer { position: relative; margin-top: clamp(120px, 16vw, 230px); background: var(--stone); overflow: hidden; border-radius: 50% 50% 0 0 / 70px 70px 0 0; }
+footer .wrap { padding-top: clamp(100px, 12vw, 170px); }
+footer .line { position: relative; border-bottom: 1px solid #45413d; margin: clamp(40px, 6vw, 80px) 0 clamp(50px, 5vw, 70px); }
+footer .line .round { position: absolute; right: 9%; top: 0; transform: translateY(-50%); }
+footer .line .round:hover { transform: translateY(-50%) scale(1.05); }
+.pills { display: flex; flex-wrap: wrap; gap: 12px; }
+.pills a { display: grid; place-items: center; min-height: 58px; padding: 0 34px; border: 1px solid #4a4642; border-radius: 40px; text-decoration: none; }
+.pills a:hover { background: var(--ember); border-color: var(--ember); color: #1a0d04; }
+.last { display: flex; flex-wrap: wrap; justify-content: space-between; gap: 8px 30px; color: var(--dust); font-size: 17px; padding: clamp(50px, 6vw, 84px) 0 40px; }
+#end { display: block; width: 100%; height: auto; }
+
+.holder svg { width: 34px; } .holder span { transition: background .4s; }
+.card.tall { width: clamp(220px, 25vw, 380px); aspect-ratio: auto; } .card.tall img { width: auto; max-width: 78%; max-height: 88%; border-radius: 8px; }
+
+
+@media (max-width: 900px) {
+  .why, .install, .plain { grid-template-columns: minmax(0, 1fr); }
+  .install > div { position: static; }
+  .now { min-height: 4.5em; }
+  .manifest { grid-template-columns: minmax(0, 1fr); }
+  .manifest .round { justify-self: end; }
+  .list details > div { grid-template-columns: minmax(0, 1fr); padding-right: 0; }
+  .times > div { grid-template-columns: minmax(0, 1fr) auto; }
+  .times .bar { grid-column: 1 / -1; grid-row: 2; margin-top: 14px; }
+  .times { --u: calc((100vw - 2 * var(--edge)) / 37.2); }
+}
+@media (max-width: 680px) {
+  body { font-size: 17px; }
+  .logo { top: 28px; } .open, dialog button { top: 22px; }
+  .hero { max-height: 860px; }
+  .holder { top: auto; bottom: 37%; padding: 9px 9px 9px var(--edge); gap: 14px; font-size: 15px; }
+  .holder b { font-size: 15px; } .holder span { width: 46px; height: 46px; } 
+  .pitch { top: auto; bottom: 26%; right: var(--edge); left: var(--edge); width: auto; display: none; }
+  .hero .round { position: absolute; }
+  .beside { margin-left: 22%; }
+  .acts { flex-direction: column; align-items: stretch; } .act { font-size: 14px; padding: 6px 4px; }
+  .term { font-size: 12.5px; }
+  .words blockquote::before { width: 100%; margin-bottom: 14px; }
+  .pills a { flex: 1 1 40%; padding: 0 14px; }
+  footer .line .round { right: 0; }
+  .film > div { gap: 18px; margin-bottom: 18px; }
+}
+.say { display: none; }
+@media (max-width: 680px) { .say { display: block; padding-top: 44px; font-size: 24px; line-height: 1.28; letter-spacing: -.02em; color: var(--bone); } .say .round { margin: 28px 0 0 auto; } }
+@media (prefers-reduced-motion: reduce) { html { scroll-behavior: auto; } .run i, dialog[open] { animation: none; } }
+
+/* a copy of the list of sessions, in its own colors */
+.win { width: 100%; min-height: 330px; padding: 14px 6px 16px; border-radius: 18px; background: #222528; color: #eceff2; font: 13.5px/1.4 "Segoe UI Variable Text", "Segoe UI", system-ui, sans-serif; box-shadow: 0 0 0 1px #3b4046, 0 30px 60px rgb(0 0 0 / .5); }
+.win header { display: flex; align-items: baseline; gap: 12px; padding: 0 12px 10px; font-size: 16px; font-weight: 600; } .win header small { font-size: 13px; font-weight: 400; color: #a3abb4; }
+.win .line, .win .head { display: grid; grid-template-columns: 4.6em minmax(0, 1fr) minmax(0, 1.25fr) 3em; gap: 10px; align-items: center; min-height: 40px; padding: 4px 12px; border-radius: 9px; }
+.win .head { min-height: 28px; color: #a3abb4; } .win .line span:first-child { padding-left: calc(var(--level) * 14px); } .win .line span:last-child { text-align: right; font-variant-numeric: tabular-nums; } .win .idle { color: #a3abb4; }
+.win .waits { background: rgb(255 155 143 / .12); } .win .waits .state, .win small.holds { color: #ff9b8f; font-weight: 600; } .win small.holds { display: block; font-size: 12px; }
+.win code { display: block; margin: 12px 12px 0; padding-top: 12px; border-top: 1px solid #3b4046; color: #a3abb4; font-size: 12.5px; }
+/* the rain must not run through the words */
+.ip { padding: 3px 9px; background: var(--night); }
+.card.big { width: clamp(330px, 47vw, 720px); aspect-ratio: 1.5; } .card.big img { width: 90%; } .card.small img { width: 74%; }
+</style>
+</head>
+<body>
+<a class="logo" href="#top" aria-label="Ferrit, top of the page"><svg id="logo" viewBox="0 0 134 34" aria-hidden="true"></svg></a>
+<button class="open" type="button" id="open" aria-haspopup="dialog">Menu</button>
+<dialog id="menu" aria-label="Menu">
+  <button type="button" id="close">Close</button>
+  <nav>
+    <a href="#demo">Make them wait</a>
+    <a href="#speed">How fast</a>
+    <a href="#install">Install</a>
+    <a href="guide.html">User guide</a>
+    <div class="away">
+      <a href="https://github.com/partilian/ferrit">Source code</a>
+      <a href="https://github.com/partilian/ferrit/releases">Releases</a>
+      <a href="https://github.com/partilian/ferrit/issues">Report a problem</a>
+    </div>
+  </nav>
+</dialog>
+
+<main id="top">
+  <div class="hero">
+    <canvas id="sky" aria-hidden="true"></canvas>
+    <span class="ip" id="ip" aria-hidden="true">everybody waits for 98</span>
+    <div class="holder" aria-hidden="true"><div>The server says<br><b id="verdict"></b></div><span id="lamp"><svg data-icon="drum" viewBox="0 0 44 44"></svg></span></div>
+    <div class="pitch">
+      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" aria-hidden="true"><path d="M4 4l15 15M19 6v13H6"/></svg>
+      <p>Ferrit is a small, fast database IDE for Windows. It runs your SQL, explains why it is slow, and shows who is waiting for whom.</p>
+      <button class="round plug" type="button">End session 98</button>
+    </div>
+    <h1 class="tape" aria-label="See what your database is doing"><div data-tape="-1" aria-hidden="true"></div></h1>
+  </div>
+  <div class="wrap say"><p>Ferrit is a small, fast database IDE for Windows. It runs your SQL, explains why it is slow, and shows who is waiting for whom.</p><button class="round plug" type="button">End session 98</button></div>
+
+  <section class="wrap">
+    <h2>One window for the whole database</h2>
+    <p class="beside">Write a query, look at the rows, and stay for the questions that come after. Ferrit works with PostgreSQL and SQLite, and has drivers for Oracle, MySQL and MariaDB that still need a first try on a real server.</p>
+    <div class="list">
+      <details name="what" open><summary>Explains itself<span class="plus"></span></summary><div><svg data-icon="tree" viewBox="0 0 44 40" aria-hidden="true"></svg><p>A plan is a tree with the share of every step. Run and measure adds the real rows and times, and marks the steps where the database expected something else.</p></div></details>
+      <details name="what"><summary>Shows who waits<span class="plus"></span></summary><div><svg data-icon="clock" viewBox="0 0 44 40" aria-hidden="true"></svg><p>Every session of the server, what it runs, which locks it holds, and who stands in line behind it. Stop one statement, or end the whole session.</p></div></details>
+      <details name="what"><summary>Asks before it hurts<span class="plus"></span></summary><div><svg data-icon="stop" viewBox="0 0 44 40" aria-hidden="true"></svg><p>A <code>DELETE</code> without <code>WHERE</code> never runs without a question. The window has a frame in the color of the connection, so production looks like production. A read-only connection changes nothing.</p></div></details>
+      <details name="what"><summary>Finds the difference<span class="plus"></span></summary><div><svg data-icon="diff" viewBox="0 0 44 40" aria-hidden="true"></svg><p>Compare two schemas, also on two servers, line by line. Ferrit writes a script that creates what is missing, and leaves it to you to run it.</p></div></details>
+      <details name="what"><summary>Never loads too much<span class="plus"></span></summary><div><svg data-icon="rows" viewBox="0 0 44 40" aria-hidden="true"></svg><p>A million rows open as fast as five hundred, because Ferrit reads on only while you scroll. When you do want them all, they go to Excel, CSV or JSON.</p></div></details>
+      <details name="what"><summary>Keeps things apart<span class="plus"></span></summary><div><svg data-icon="tabs" viewBox="0 0 44 40" aria-hidden="true"></svg><p>Each tab has a session and a transaction of its own. A long query in one does not hold up another, and Ferrit warns you before it throws away what you have not committed.</p></div></details>
+      <details name="what"><summary>Needs no account<span class="plus"></span></summary><div><svg data-icon="key" viewBox="0 0 44 40" aria-hidden="true"></svg><p>Nothing to sign up for, no cloud. Passwords are kept in Windows Credential Manager, or asked for every time. The source code is open.</p></div></details>
+    </div>
+  </section>
+
+  <section class="wrap manifest">
+    <p id="manifest">The page hangs at four in the afternoon, and somebody says it is the database. You want to know who holds the lock, what that query does all day, and why staging is not like production. And you want to be asked once more before you fix it on the wrong server.</p>
+    <a class="round" href="guide.html">Read the guide</a>
+  </section>
+
+  <section class="wrap" id="demo">
+    <h2>Make them wait</h2>
+    <p class="beside">Three invented sessions want to change the same order. Let one begin and see what happens to the others. This runs in your browser with the rules of PostgreSQL and the wording of Ferrit.</p>
+    <div class="stage"><canvas id="sky2" aria-hidden="true"></canvas></div>
+    <div class="nodes" id="nodes"></div>
+    <div class="why">
+      <p class="now" id="now" role="status"></p>
+      <div class="win" id="win"></div>
+    </div>
+  </section>
+
+  <section class="wrap" id="speed">
+    <h2>How long does it take?</h2>
+    <p class="beside">Measured with PostgreSQL on the same computer. A column of dots is a twentieth of a second.</p>
+    <div class="times" id="times">
+      <div><span>Open a connection</span><div class="bar" style="--n:1"><i></i></div><output>0.02 s</output></div>
+      <div><span>First rows of a million</span><div class="bar" style="--n:1"><i></i></div><output>0.01 s</output></div>
+      <div><span>200,000 rows to CSV</span><div class="bar" style="--n:11"><i></i></div><output>0.6 s</output></div>
+      <div><span>200,000 rows to JSON</span><div class="bar" style="--n:11"><i></i></div><output>0.5 s</output></div>
+      <div><span>200,000 rows to Excel</span><div class="bar" style="--n:31"><i></i></div><output>1.6 s</output></div>
+    </div>
+    <p class="note">The middle one of five runs on one computer, with a table of six columns. A server behind a network takes longer, and most of that is the network.</p>
+  </section>
+
+  <section class="film" aria-label="Screens">
+    <div data-film="-1">
+      <div class="card big" style="--back:#d8d0c7"><img src="images/query.png" alt="A query with its rows below, and the tables on the left" width="1800" height="1200" loading="lazy"></div>
+      <div class="card big" style="--back:#e3b48d"><img src="images/plan.png" alt="A measured plan as a tree with the share of each step" width="1800" height="1200" loading="lazy"></div>
+      <div class="card small" style="--back:#b9b2aa"><img src="images/confirm.png" alt="Ferrit asks before a DELETE without WHERE on a production database" width="960" height="450" loading="lazy"></div>
+      <div class="card big" style="--back:#e8dccb"><img src="images/sessions.png" alt="Sessions of the server; one waits for another" width="1800" height="1200" loading="lazy"></div>
+    </div>
+    <div data-film="1">
+      <div class="card big" style="--back:#e8dccb"><img src="images/compare.png" alt="Two schemas compared line by line" width="1800" height="1200" loading="lazy"></div>
+      <div class="card small" style="--back:#d8d0c7"><img src="images/export.png" alt="The result can be saved as an Excel workbook, CSV or JSON" width="960" height="520" loading="lazy"></div>
+      <div class="card big" style="--back:#c4b8ab"><img src="images/ddl.png" alt="The statements that create a table" width="1800" height="1200" loading="lazy"></div>
+      <div class="card big" style="--back:#e3b48d"><img src="images/filter.png" alt="Rows that are sorted and filtered, with the menu of a cell" width="1800" height="1200" loading="lazy"></div>
+    </div>
+  </section>
+
+  <section class="wrap words">
+    <figure>
+      <blockquote>nightly-report waits for 98</blockquote>
+      <figcaption><svg data-icon="drum" viewBox="0 0 44 44" aria-hidden="true"></svg><div>The list of sessions<small>98 is a forgotten window with an open transaction</small></div></figcaption>
+    </figure>
+  </section>
+
+  <section class="wrap install" id="install">
+    <div>
+      <h2>Three steps, no installer</h2>
+      <p>The <a href="guide.html">user guide</a> explains every one of them, with screens.</p>
+      <p class="note">For Windows 11, 64-bit, 6.8 MB. The program is not signed, so Windows may warn about an unknown publisher; the <a href="https://github.com/partilian/ferrit/releases/latest">release page</a> lists the checksum. You can also <a href="guide.html#build-it-from-git">build it from Git</a>.</p>
+    </div>
+    <ol class="steps">
+      <li>
+        <h3>Download and unpack</h3><p>In PowerShell, or with the <a href="https://github.com/partilian/ferrit/releases/latest">zip file</a> from the release page. Choose a folder that can stay.</p>
+        <div class="term code"><pre>Invoke-WebRequest https://github.com/partilian/ferrit/releases/download/v0.4.0/ferrit-0.4.0-x86_64-windows.zip -OutFile ferrit.zip
+Expand-Archive ferrit.zip .
+cd ferrit-0.4.0-x86_64-windows</pre></div>
+      </li>
+      <li>
+        <h3>Start it</h3><p>No service, no rights of an administrator.</p>
+        <div class="term code"><pre>.\ferrit.exe</pre></div>
+      </li>
+      <li>
+        <h3>Connect</h3><p>Click on the plus sign above the connections and enter your database. Give production a red frame, you will be glad later.</p>
+      </li>
+    </ol>
+  </section>
+
+  <section class="wrap">
+    <h2>What do you want to know?</h2>
+    <p class="beside">Most answers are one key or one click away.</p>
+    <table class="compare">
+      <thead><tr><th scope="col">You wonder</th><th scope="col">You do</th></tr></thead>
+      <tbody>
+        <tr><td>Why is this query slow?</td><td>Ctrl+E, then Run and measure</td></tr>
+        <tr><td>Who blocks whom?</td><td>Sessions</td></tr>
+        <tr><td>What is different on staging?</td><td>Compare schemas</td></tr>
+        <tr><td>Where was that table?</td><td>Ctrl+K</td></tr>
+        <tr><td>How was it created?</td><td>Right click, Open DDL</td></tr>
+        <tr><td>What did I run yesterday?</td><td>History</td></tr>
+        <tr><td>Can the others have it in Excel?</td><td>Export</td></tr>
+        <tr><td>Can I take that back?</td><td>Rollback, until you commit</td></tr>
+      </tbody>
+    </table>
+  </section>
+
+  <section class="wrap plain">
+    <div>
+      <h2>Before you rely on it</h2>
+      <p style="margin-top:30px">Ferrit is young and has been tried on one computer, with PostgreSQL and SQLite. The drivers for Oracle, MySQL and MariaDB are written, but nobody has used them on a real server yet. Be the first with a database you can afford to lose.</p>
+      <p>Found something? <a href="https://github.com/partilian/ferrit/issues">Open an issue</a>, and leave out names and data that you do not want to make public.</p>
+    </div>
+    <div>
+      <p>Not there yet:</p>
+      <ul><li>Editing rows in the table</li><li>An installer and automatic updates</li><li>macOS and Linux</li></ul>
+    </div>
+  </section>
+</main>
+
+<footer>
+  <div class="wrap">
+    <h2>Look inside</h2>
+    <div class="line"><a class="round hot" href="#install">Install it</a></div>
+    <div class="pills">
+      <a href="https://github.com/partilian/ferrit">GitHub</a>
+      <a href="guide.html">User guide</a>
+      <a href="https://github.com/partilian/ferrit/releases/latest">Latest release</a>
+    </div>
+    <div class="last"><span>Free software, GPL 2 or later</span><span>Version 0.4.0</span></div>
+  </div>
+  <svg id="end" aria-hidden="true"></svg>
+</footer>
+
+<script>
+"use strict";
+const $ = id => document.getElementById(id);
+const still = matchMedia("(prefers-reduced-motion: reduce)");
+
+/* ---- pictures made of dots ---- */
+const LETTERS = {
+  f: ["..###", ".##..", ".##..", "#####", ".##..", ".##..", ".##..", ".##..", ".##.."], e: ["", "", "", ".#####.", "##...##", "#######", "##.....", "##...##", ".#####."],
+  r: ["", "", "", "##.##", "#####", "###..", "##...", "##...", "##..."], i: ["##", "##", "", "##", "##", "##", "##", "##", "##"],
+  t: ["", ".##..", ".##..", "#####", ".##..", ".##..", ".##..", ".##..", "..###"],
+};
+const WORD = Array.from({ length: 9 }, (_, y) => [..."ferrit"].map(l => (LETTERS[l][y] || "").padEnd(LETTERS[l][3].length, ".")).join(".."));
+const circle = (x, y, r, a = 1, hot) => `<circle cx="${x.toFixed(1)}" cy="${y.toFixed(1)}" r="${r}"${a < 1 ? ` opacity="${a.toFixed(2)}"` : ""}${hot ? ' fill="#ff8b3d"' : ""}/>`;
+$("logo").innerHTML = `<g fill="#f5f2ec">${WORD.map((r, y) => [...r].map((c, x) => c === "#" ? circle(x * 3.4 + 2, y * 3.4 + 4, 1.35) : "").join("")).join("")}</g>`;
+const ICONS = {
+  drum: ["..#######..", ".#.......#.", "..#######..", "#.........#", "###########", ".#########.", "o.........o", "ooooooooooo", ".ooooooooo.", "#.........#", "###########"],
+  tree: ["###........", "###.......", ".#.........", ".#..###....", ".######....", ".#..###....", ".#.........", ".#..ooo....", ".###oooooo.", "....ooo...."],
+  clock: ["...#####...", "..#.....#..", ".#...o...#.", "#....o....#", "#....o....#", "#....ooo..#", "#.........#", ".#.......#.", "..#.....#..", "...#####..."],
+  stop: ["...#####...", ".##.....##.", ".#.....oo#.", "#.....oo..#", "#....oo...#", "#...oo....#", "#..oo.....#", ".#oo.....#.", ".##.....##.", "...#####..."],
+  diff: ["####...####", "#..#...#..#", "####...####", "#..#...#..#", "oooo...#..#", "oooo...####", "#..#...oooo", "####...oooo", "#..#...#..#", "####...####"],
+  rows: ["###########", "#.........#", "###########", "#.........#", "###########", "ooooooooooo", "...........", "#.#.#.#.#.#", "...........", "..#.#.#.#.."],
+  tabs: ["####.......", "#..#oooo...", "#..#o..o...", "###########", "#.........#", "#.........#", "#.........#", "#.........#", "#.........#", "###########"],
+  key: ["..####.....", ".#....#....", "#......#...", "#..oo..####", "#..oo..####", "#......#.##", ".#....#..#.", "..####...#.", "...........", "..........."],
+};
+for (const svg of document.querySelectorAll("[data-icon]")) {
+  const onEmber = svg.closest(".holder, figcaption");
+  svg.innerHTML = `<g fill="${onEmber ? "#1a0d04" : "#f5f2ec"}">${ICONS[svg.dataset.icon].map((r, y) => [...r].map((c, x) => c === "." ? "" : circle(x * 4 + 2, y * 4 + 2, 1.55, 1, c === "o" && !onEmber)).join("")).join("")}</g>`;
+}
+{
+  // the word once more, large, and running out of the page
+  const K = 3, w = WORD[0].length, W = w * K + 10, H = 9 * K + 9;
+  let dots = "";
+  for (let x = 0; x < w * K; x++) {
+    let last = -1;
+    for (let y = 0; y < 9 * K; y++) if (WORD[y / K | 0][x / K | 0] === "#") { dots += circle((x + 5.5) * 10, (y + .5) * 10, 3.7); last = y; }
+    const n = last < 0 ? 0 : (Math.sin(x * 12.9898) * 43758.5453 % 1 + 1) % 1 * 9 | 0;
+    for (let i = 1; i <= n; i++) dots += circle((x + 5.5) * 10, (last + i + .5) * 10, 3.3, .8 * (1 - i / (n + 1)));
+  }
+  $("end").setAttribute("viewBox", `0 0 ${W * 10} ${H * 10}`);
+  $("end").innerHTML = `<g fill="#f5f2ec">${dots}</g>`;
+}
+
+/* ---- drawing with dots of a temperature from bone (0) to ember (1) ---- */
+const chance = s => () => (s = s * 16807 % 2147483647) / 2147483647;
+const HEATS = 12, TAU = Math.PI * 2;
+class Dots {
+  constructor(canvas) {
+    this.canvas = canvas; this.g = canvas.getContext("2d"); this.seen = true;
+    new IntersectionObserver(e => { this.seen = e.at(-1).isIntersecting; }).observe(canvas);
+    this.size();
+  }
+  size() {
+    const w = this.w = this.canvas.clientWidth, h = this.h = this.canvas.clientHeight, k = this.k = Math.min(devicePixelRatio || 1, 1.75);
+    if (!w) return;
+    const P = this.P = this.pitch(w, h);
+    this.C = Math.ceil(w / P); this.R = Math.ceil(h / P);
+    this.canvas.width = w * k; this.canvas.height = h * k; this.g.setTransform(k, 0, 0, k, 0, 0);
+    this.stamps = Array.from({ length: HEATS + 1 }, (_, i) => {
+      const s = document.createElement("canvas"), q = s.width = s.height = Math.ceil(P * k) + 2, c = s.getContext("2d"), t = i / HEATS;
+      c.fillStyle = `rgb(${240 + 15 * t},${235 - 96 * t},${228 - 167 * t})`; c.beginPath(); c.arc(q / 2, q / 2, P * k * .375, 0, TAU); c.fill(); return s;
+    });
+    this.layout(w, h);
+  }
+  dot(x, y, a, r = 1, heat = 0) {
+    if (a <= .02 || y > this.R || y < -1 || x < -1 || x > this.C) return;
+    const s = this.stamps[Math.round(heat * HEATS)], q = s.width / this.k * r;
+    this.g.globalAlpha = a > 1 ? 1 : a;
+    this.g.drawImage(s, (x + .5) * this.P - q / 2, (y + .5) * this.P - q / 2, q, q);
+  }
+  clear() { this.g.clearRect(0, 0, this.w, this.h + this.P); }
+}
+
+/* ---- the first screen: a database with one locked layer and everybody in line ---- */
+let held = true; // somebody holds the lock
+class Drum extends Dots {
+  pitch(w, h) { return w > 680 ? Math.max(8, Math.min(12, h / 82)) : w / 50; }
+  layout(w, h) {
+    const wide = w > 680, rnd = chance(11);
+    this.cx = Math.round(this.C * (wide ? .455 : .5)); this.rx = Math.round(Math.min(this.R * (wide ? .32 : .26), this.C * (wide ? .2 : .4)));
+    this.ry = Math.max(3, Math.round(this.rx * .24)); this.lh = Math.max(4, Math.round(this.R * (wide ? .083 : .068)));
+    this.top = Math.round(this.R * (wide ? .3 : .24));
+    this.rain = Array.from({ length: Math.round(this.C / 3.2) }, (_, i) => ({ x: i % 3 ? this.cx - this.rx + rnd() * this.rx * 2 | 0 : rnd() * this.C | 0, y: rnd() * this.R, v: 9 + rnd() * 12, n: 3 + rnd() * 7 | 0 }));
+    this.pile = Array.from({ length: this.rx * 2 + 1 }, (_, i) => .55 + .45 * Math.sin(i * .55) * Math.sin(i * .21 + 1) + rnd() * .35);
+    this.roots = Array.from({ length: this.C }, () => rnd() * rnd() * 6 | 0);
+    this.lock ??= 1;
+  }
+  bow(x) { const k = (x - this.cx) / (this.rx + .5); return Math.abs(k) > 1 ? -1 : Math.min(this.ry - .3, this.ry * Math.sqrt(1 - k * k)); }
+  /* how high the line stands above the middle of the lid */
+  queue(x) { return Math.max(0, this.pile[x - this.cx + this.rx] ?? 0) * this.top * .5 * Math.max(0, this.lock) ** 1.5; }
+  draw(dt, time) {
+    if (!this.w || !this.seen) return;
+    const { cx, rx, ry, lh, top, C, R } = this, jump = still.matches, ground = R - 3;
+    this.clear();
+    this.lock = jump ? +held : Math.max(0, Math.min(1, this.lock + (held ? dt * .45 : -dt * 1.8)));
+    const hot = Math.min(1, this.lock * 4), pulse = jump ? 1 : .82 + .18 * Math.sin(time / 260), sweep = jump ? 2 : time / 700 % 4.5;
+    for (const d of this.rain) {
+      if (!jump) d.y += d.v * dt;
+      const b = this.bow(d.x), inside = b >= 0, end = inside ? top - this.queue(d.x) : ground;
+      if (d.y - d.n > end) { d.y = -Math.random() * 12; if (!inside || Math.random() < .3) d.x = Math.random() < .7 ? cx - rx + Math.random() * rx * 2 | 0 : Math.random() * C | 0; }
+      for (let i = 0; i < d.n; i++) { const y = Math.floor(d.y) - i; if (y < end) this.dot(d.x, y, (inside ? .62 : .2) * (1 - i / d.n), inside ? .95 : .75); }
+    }
+    const gap = Math.max(2, Math.round(lh * .32));
+    for (let x = cx - rx; x <= cx + rx; x++) {
+      const b = this.bow(x), across = (x - cx) / rx, shade = .5 + .34 * Math.cos(across * 1.9 + .5);
+      const q = Math.round(this.queue(x));
+      for (let i = 0; i < q; i++) this.dot(x, top - 1 - i, .88 - .4 * i / (q + 1), 1, 0);
+      for (let y = Math.ceil(top - b); y <= top + b; y++) this.dot(x, y, b - Math.abs(y - top) < 1.1 ? .95 : .26, b - Math.abs(y - top) < 1.1 ? 1 : .8);
+      for (let l = 0; l < 3; l++) {
+        const from = Math.round(top + b + gap + l * (lh + gap)), heat = l === 1 ? hot : 0;
+        const lit = held ? 0 : Math.max(0, 1 - Math.abs(sweep - l - .5 - across * .5) * 1.6);
+        for (let y = 0; y < lh; y++) this.dot(x, from + y, heat ? pulse : shade + lit * .5, 1, heat);
+      }
+    }
+    for (let x = 0; x < C; x++) {
+      const near = Math.max(0, 1 - Math.abs(x - cx) / (rx * 1.5)) * hot, n = this.roots[x];
+      this.dot(x, ground, .4 + .5 * near, .9, near);
+      for (let i = 1; i <= n; i++) this.dot(x, ground + i, (.2 + .3 * near) * (1 - i / (n + 1)), .78, near);
+    }
+    const label = $("ip"), half = label.offsetWidth / 2, high = Math.max(...this.pile) * this.top * .5 * this.lock ** 1.5;
+    label.style.transform = `translate(${Math.max(6, Math.min(this.w - 2 * half - 6, cx * this.P - half))}px, ${Math.max(92, (top - high - 2) * this.P - label.offsetHeight)}px)`;
+    label.style.opacity = Math.max(0, this.lock * 2 - 1);
+  }
+}
+function turn() {
+  for (const b of document.querySelectorAll(".plug")) b.textContent = held ? "End session 98" : "Lock it again";
+  $("verdict").textContent = held ? "98 holds them up" : "nobody waits";
+  $("lamp").style.background = held ? "" : "#d8d0c7";
+}
+for (const b of document.querySelectorAll(".plug")) b.onclick = () => { held = !held; turn(); };
+turn();
+
+/* ---- the demo: three sessions and one row, with the rules of PostgreSQL ---- */
+const sessions = [
+  { id: 98, name: "shop-web", state: "idle", since: 0 },
+  { id: 100, name: "nightly-report", state: "idle", since: 0 },
+  { id: 104, name: "admin", state: "idle", since: 0 },
+];
+const line = []; // the first one holds the lock, everybody else waits for the one before
+const now = () => Date.now();
+const names = list => list.length < 2 ? list.join("") : `${list.slice(0, -1).join(", ")} and ${list.at(-1)}`;
+function settle() {
+  const said = [];
+  for (const s of sessions) {
+    if (s.state === "gone") continue;
+    const at = line.indexOf(s), next = at < 0 ? "idle" : at ? "waits" : "holds";
+    if (next !== s.state) { if (next === "holds" && s.state === "waits") said.push(s); s.state = next; s.since = now(); }
+  }
+  return said;
+}
+function act(s, what) {
+  const at = line.indexOf(s), behind = line.length - 1 - at;
+  let text;
+  if (what === "update") {
+    line.push(s); settle();
+    text = line.length === 1 ? `${s.name} has changed the order, but has not committed. <em>It holds a lock, and nobody notices.</em>`
+      : `${s.name} wants the same order. <em>It waits for ${line[line.length - 2].id}, and it would wait all night.</em>`;
+  } else if (what === "end") {
+    if (s.state === "gone") { s.state = "idle"; s.id += 7; s.since = now(); text = `${s.name} is back, <em>as session ${s.id}.</em>`; }
+    else {
+      const held = at === 0;
+      if (at >= 0) line.splice(at, 1);
+      s.state = "gone"; const [next] = settle();
+      text = held ? `Session ${s.id} is gone, and its change is rolled back.${next ? ` <em>${next.name} goes on at once.</em>` : ""}` : `Session ${s.id} has ended. <em>The program lost its connection.</em>`;
+    }
+  } else if (at === 0) {
+    line.shift(); const [next] = settle();
+    text = next ? `${s.name} has committed. <em>${next.name} gets the lock${behind > 1 ? ", the others move up" : ""}.</em>` : `${s.name} has committed. <em>Everything is free.</em>`;
+  } else {
+    line.splice(at, 1); settle();
+    text = `The statement of ${s.name} is stopped. <em>The program gets an error and may try again.</em>`;
+  }
+  $("now").innerHTML = text;
+  render();
+}
+for (const s of sessions) {
+  const d = document.createElement("div");
+  d.innerHTML = `<b>${s.name}</b><span class="state"></span><div class="acts">${["update", "finish", "end"].map(k => `<button class="act" type="button" data-do="${k}"></button>`).join("")}</div>`;
+  d.onclick = e => { const b = e.target.closest("[data-do]"); if (b) act(s, b.dataset.do); };
+  $("nodes").append(d); s.el = d;
+}
+const seconds = s => { const n = Math.floor((now() - s.since) / 1000); return n < 60 ? `${n} s` : `${Math.floor(n / 60)} min`; };
+const words = s => { const at = line.indexOf(s); return s.state === "waits" ? `waits for ${line[at - 1].id}` : s.state === "holds" ? "idle in transaction" : "idle"; };
+function render() {
+  for (const s of sessions) {
+    const label = { update: "Change the order", finish: s.state === "waits" ? "Stop statement" : "Commit", end: s.state === "gone" ? "Connect again" : "End session" };
+    for (const b of s.el.querySelectorAll("button")) {
+      const k = b.dataset.do;
+      b.textContent = label[k]; b.setAttribute("aria-label", `${label[k]}: ${s.name}`);
+      b.disabled = k === "update" ? s.state !== "idle" : k === "finish" ? s.state !== "waits" && s.state !== "holds" : false;
+    }
+    s.el.className = s.state === "holds" ? "master" : "";
+    s.el.querySelector(".state").textContent = s.state === "gone" ? "not connected" : s.state === "holds" ? "holds the lock" : s.state === "waits" ? `waits for ${line[line.indexOf(s) - 1].id}` : "idle";
+  }
+  // those in line stand below the one they wait for, and all others at the end
+  const rows = [...line.map((s, i) => ({ s, level: i, holds: line.length - 1 - i })), ...sessions.filter(s => s.state === "idle").map(s => ({ s, level: 0, holds: 0 }))];
+  $("win").innerHTML = `<header>Sessions<small>${line.length > 1 ? `${line.length - 1} waiting` : "nobody waits"}</small></header><div class="head"><span>Session</span><span>Program</span><span>State</span><span>For</span></div>` +
+    rows.map(({ s, level, holds }) => `<div class="line ${s.state}" style="--level:${level}"><span>${s.id}</span><span>${s.name}</span><span class="state">${words(s)}${holds ? `<small class="holds">holds up ${holds}</small>` : ""}</span><span data-since="${s.id}">${seconds(s)}</span></div>`).join("") +
+    (rows.length ? "" : `<div class="line idle"><span></span><span>There are no other sessions.</span></div>`) + (line.length ? `<code>UPDATE orders SET state = 'sent' WHERE id = 7;</code>` : "");
+}
+$("now").innerHTML = "Three sessions, and nobody waits. <em>Let one of them change the order.</em>";
+for (const s of sessions) s.since = now();
+render();
+setInterval(() => { if (!document.hidden) for (const s of sessions) { const x = document.querySelector(`[data-since="${s.id}"]`); if (x) x.textContent = seconds(s); } }, 1000);
+
+/* statements as strands from each session up to the table */
+class Flow extends Dots {
+  pitch(w) { return w > 700 ? w / 104 : w / 45; }
+  layout() {
+    const rnd = chance(5), left = this.canvas.getBoundingClientRect().left, W = this.w > 700 ? 21 : 11;
+    this.columns = sessions.map(s => {
+      const b = s.el.getBoundingClientRect(), x = Math.round((b.left + b.width / 2 - left) / this.P - W / 2);
+      return Array.from({ length: W }, (_, c) => ({ x: x + c, y: rnd() * 60, v: 5 + rnd() * 9, n: 4 + rnd() * 10, gap: rnd(), pile: 2 + rnd() * 7 }));
+    });
+    this.look = sessions.map(() => ({ heat: 0, wall: 0, there: 1 }));
+    this.edge = Array.from({ length: this.C }, () => rnd() * 3 | 0);
+  }
+  draw(dt, time) {
+    if (!this.w || !this.seen) return;
+    this.clear();
+    const jump = still.matches, sky = 5, floor = this.R - 1, wall = Math.round(this.R * .36), H = floor - sky;
+    const to = (v, goal) => jump ? goal : v + (goal - v) * Math.min(1, dt * 5);
+    sessions.forEach((s, i) => { const l = this.look[i]; l.heat = to(l.heat, +(s.state === "holds")); l.wall = to(l.wall, +(s.state === "waits")); l.there = to(l.there, +(s.state !== "gone")); });
+    for (let x = 0; x < this.C; x++) {
+      let heat = 0;
+      this.columns.forEach((c, i) => { const mid = c[c.length >> 1].x; heat = Math.max(heat, this.look[i].heat * Math.max(0, 1 - Math.abs(x - mid) / c.length)); });
+      for (let y = 0; y <= this.edge[x] + 1; y++) this.dot(x, sky - 1 - y, (.6 - y * .14) * (.55 + .45 * heat), .9, heat);
+    }
+    this.columns.forEach((column, i) => {
+      const { heat, wall: w, there } = this.look[i];
+      for (const s of column) {
+        const end = Math.round(w * (wall - sky)); // whoever waits does not get to the table
+        if (!jump) s.y += s.v * dt * (.6 + heat * .9);
+        if (s.y - s.n > H - end) { s.y = 0; s.gap = Math.random(); }
+        for (let y = 0; y <= H; y++) this.dot(s.x, sky + y, .08 * there, .7);
+        if (s.gap < Math.max(.42, heat, w * .8)) for (let k = 0; k < s.n; k++) {
+          const at = Math.floor(s.y - k), y = floor - at;
+          if (at >= 0 && y >= sky + end) this.dot(s.x, y, .95 * (1 - k / s.n) * there, 1, heat);
+        }
+        if (w > .05) {
+          for (let k = 0; k < 2; k++) this.dot(s.x, wall - 2 + k, w * .95 * there, 1, 1);
+          for (let k = 0; k < s.pile * w; k++) this.dot(s.x, wall + k, w * .9 * (1 - k / (s.pile + 2)) * there, 1);
+        }
+      }
+    });
+  }
+}
+const pictures = [new Drum($("sky")), new Flow($("sky2"))];
+
+/* ---- things that move with the page ---- */
+const tapes = [...document.querySelectorAll("[data-tape]")], films = [...document.querySelectorAll("[data-film]")];
+for (const t of tapes) t.innerHTML = "<span>See what your database is doing \u2014</span>".repeat(3);
+let slid = 0, lastY = scrollY, push = 0;
+function move(dt) {
+  const y = scrollY; push += (y - lastY) * .55; lastY = y;
+  if (still.matches) return;
+  const give = push * Math.min(1, dt * 7); push -= give;
+  slid += dt * 95 + Math.abs(give);
+  if (y < innerHeight * 1.3) for (const t of tapes) { const one = t.firstChild.offsetWidth; t.style.transform = `translateX(${-(slid % one)}px)`; }
+  for (const f of films) {
+    const b = f.parentNode.getBoundingClientRect(); if (b.bottom < -200 || b.top > innerHeight + 200) continue;
+    const p = (innerHeight - b.top) / (innerHeight + b.height), over = Math.max(0, f.scrollWidth - innerWidth);
+    f.style.transform = `translateX(${-over * (f.dataset.film < 0 ? .1 + p * .8 : .9 - p * .8)}px)`;
+  }
+  const m = $("manifest"), mb = m.getBoundingClientRect();
+  if (mb.top < innerHeight && mb.bottom > 0) {
+    const p = (innerHeight * .86 - mb.top) / (mb.height + innerHeight * .28) * m.children.length;
+    [...m.children].forEach((w, i) => { w.style.opacity = i < p ? 1 : .2; });
+  }
+}
+$("manifest").innerHTML = $("manifest").textContent.split(" ").map(w => `<i>${w}</i>`).join(" ");
+function frame(time) {
+  const dt = Math.min(100, time - (frame.last || time)); frame.last = time;
+  // thirty pictures a second are plenty for the dots; the moving line gets them all
+  if (time - (frame.drawn || 0) > 28) { const step = Math.min(100, time - (frame.drawn || time)) / 1000; frame.drawn = time; for (const s of pictures) s.draw(step, time); }
+  move(dt / 1000);
+  requestAnimationFrame(frame);
+}
+requestAnimationFrame(frame);
+
+const menu = $("menu");
+$("open").onclick = () => menu.showModal(); $("close").onclick = () => menu.close();
+menu.onclick = e => { if (e.target === menu || e.target.closest("a")) menu.close(); };
+let lastWidth = innerWidth; // phones change the height while scrolling: keep the picture then
+addEventListener("resize", () => { if (innerWidth !== lastWidth || innerWidth > 900) { lastWidth = innerWidth; pictures.forEach(s => s.size()); } });
+
+new IntersectionObserver((seen, me) => { if (seen[0].isIntersecting) { me.disconnect(); if (!still.matches) $("times").classList.add("run"); } }, { threshold: .45 }).observe($("times"));
+
+for (const box of document.querySelectorAll(".code")) {
+  const b = document.createElement("button");
+  b.type = "button"; b.className = "copy"; b.textContent = "Copy";
+  b.onclick = async () => {
+    try { await navigator.clipboard.writeText(box.querySelector("pre").textContent); b.textContent = "Copied"; }
+    catch { getSelection().selectAllChildren(box.querySelector("pre")); b.textContent = "Selected"; }
+    setTimeout(() => b.textContent = "Copy", 1600);
+  };
+  box.append(b);
+}
+</script>
+</body>
+</html>

@@ -1,0 +1,12 @@
+# GitHub Pages builds the site from this folder: index.html is the landing page,
+# every .md file becomes a page of the documentation.
+title: Ferrit
+description: See what your database is doing
+url: https://partilian.github.io
+baseurl: /ferrit
+defaults:
+  - scope: { path: "" }
+    values: { layout: default }
+# The order of the pages in the menu
+menu:
+  - { file: guide, name: User guide }
