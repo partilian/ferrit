@@ -201,7 +201,26 @@ async fn save_settings(bench: Bench<'_>, settings: Settings) -> Reply<()> {
     wait(bench, move |b| b.save_settings(&settings)).await
 }
 
+/// The whole window is in English, so the messages of Windows inside it should be too,
+/// such as those about a failed connection. On other systems they are English already.
+fn speak_english() {
+    #[cfg(windows)]
+    {
+        #[link(name = "kernel32")]
+        unsafe extern "system" {
+            fn SetProcessPreferredUILanguages(flags: u32, languages: *const u16, count: *mut u32) -> i32;
+        }
+        const MUI_LANGUAGE_NAME: u32 = 8;
+        // The list ends with an empty name. Should this fail, the messages stay as they are.
+        let languages: Vec<u16> = "en-US\0\0".encode_utf16().collect();
+        let mut count = 0;
+        // SAFETY: both pointers are valid during the call, and the list ends as it has to
+        unsafe { SetProcessPreferredUILanguages(MUI_LANGUAGE_NAME, languages.as_ptr(), &mut count) };
+    }
+}
+
 fn main() {
+    speak_english();
     // The texts of the tabs are kept by WebView2. They belong to the connections, so
     // another data folder needs its own.
     if let Some(folder) = std::env::var_os("FERRIT_DATA") {
