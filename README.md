@@ -11,6 +11,18 @@ The shop in the picture is invented.
 This is an early version for Windows. **The drivers for Oracle and for MySQL and
 MariaDB have not been tried on a real server yet.**
 
+## Start
+
+1. Download the zip file from the
+   [release page](https://github.com/partilian/ferrit/releases/latest) and unpack it into a
+   folder that can stay.
+2. Start `ferrit.exe`. `WebView2Loader.dll` has to stay next to it.
+3. Click on the plus sign above the connections and enter your database.
+
+Ferrit needs the WebView2 Runtime, which Windows 11 has. The program is not signed, so
+Windows may warn about an unknown publisher. The release page shows the SHA-256 of the file;
+compare it with `Get-FileHash <file>`. You can also [build](#build) the program yourself.
+
 ## What it does
 
 - **Connections** in folders, with a color. The frame of the window has the color
@@ -188,6 +200,8 @@ You need Rust, Node.js and a C compiler, for example MinGW-w64 from
 
 The program is then `target\release\ferrit.exe`. With the GNU toolchain it needs
 `WebView2Loader.dll` from the same folder next to it.
+
+`.\package.ps1` packs the program with the licenses of all libraries into `target\package`.
 
 Tests: `cargo test` and `npm --prefix ui test`. The tests of the PostgreSQL driver need a server they may write
 to and are skipped without it:
