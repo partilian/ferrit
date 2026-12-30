@@ -23,7 +23,9 @@ export interface Connection {
   target: Target
 }
 
-export interface Column { name: string; type: string; numeric: boolean }
+/** Where the values of a column come from, in the words of the database. */
+export interface Origin { schema: string; table: string; column: string }
+export interface Column { name: string; type: string; numeric: boolean; origin?: Origin }
 export type Row = (string | null)[]
 
 export interface Answer {
@@ -39,7 +41,9 @@ export interface Answer {
 
 export type ObjectKind = 'table' | 'view' | 'index' | 'sequence' | 'procedure' | 'function' | 'package'
 export interface DbObject { name: string; kind: ObjectKind }
-export interface TableColumn { name: string; type: string; nullable: boolean; primary_key: boolean }
+export interface TableColumn { name: string; type: string; nullable: boolean; primary_key: boolean; computed: boolean }
+/** The one table behind a result. */
+export interface EditTarget { schema: string; table: string; columns: (TableColumn | null)[] }
 export interface Parameter { name: string; type: string; direction: string; optional: boolean }
 export interface Routine { name: string; kind: ObjectKind; parameters: Parameter[]; returns: string | null }
 /** Rows and time are those of all runs of a step together. */
@@ -113,6 +117,8 @@ export const api = {
   snippets: () => invoke<Snippet[]>('snippets'),
   saveSnippet: (snippet: Snippet) => invoke<void>('save_snippet', { snippet }),
   deleteSnippet: (id: number) => invoke<void>('delete_snippet', { id }),
+  editTarget: (tab: number, origins: (Origin | null)[]) => invoke<EditTarget>('edit_target', { tab, origins }),
+  saveRows: (tab: number, changes: { update: string; read: string }[]) => invoke<{ rows: (Row | null)[]; in_transaction: boolean }>('save_rows', { tab, changes }),
   history: (search: string, connection: string) => invoke<HistoryEntry[]>('history', { search, connection }),
   clearHistory: () => invoke<void>('clear_history'),
   settings: () => invoke<Settings>('settings'),

@@ -368,3 +368,31 @@ fn sessions_that_wait_for_each_other() {
     assert!(run(&mut *holder, "select 1").is_err());
     assert_eq!(run(&mut *s, "select n from t").unwrap().1.rows[0][0].as_deref(), Some("1"));
 }
+
+/// The server says which table a column comes from, whatever the query calls it.
+#[test]
+fn tables_behind_a_result() {
+    let Some(mut s) = connect(true, "ferrit_edit") else { return };
+    script(&mut *s, r#"create table "Odd one" (a int, b int, note text, twice int generated always as (a * 2) stored, primary key (a, b));
+        create table plain (x int); create table other (id int primary key); create view v as select * from "Odd one";"#);
+    let mut target = |sql: &str| {
+        let columns = run(&mut *s, sql).unwrap().1.columns;
+        s.edit_target(&columns.into_iter().map(|c| c.origin).collect::<Vec<_>>())
+    };
+    let found = target(r#"select t.note as text, t.a + 1 as next, b, a, twice from "Odd one" t where a > 0"#).unwrap();
+    assert_eq!((found.schema.as_str(), found.table.as_str()), ("ferrit_edit", "Odd one"));
+    let names: Vec<_> = found.columns.iter().map(|c| c.as_ref().map(|c| c.name.as_str())).collect();
+    assert_eq!(names, [Some("note"), None, Some("b"), Some("a"), Some("twice")]);
+    let column = |i: usize| found.columns[i].as_ref().unwrap();
+    assert!(column(2).primary_key && column(3).primary_key && !column(0).primary_key && column(4).computed && !column(3).computed);
+    for (sql, reason) in [
+        (r#"select a, note from "Odd one""#, "primary key b is not"),
+        ("select * from plain", "no primary key"),
+        ("select * from v", "no primary key"),
+        (r#"select * from "Odd one", other"#, "more than one table"),
+        ("select 1 as a, 2 as b", "computed"),
+    ] {
+        let error = target(sql).unwrap_err().to_string();
+        assert!(error.contains(reason), "{sql}: {error}");
+    }
+}

@@ -36,7 +36,9 @@ compare it with `Get-FileHash <file>`. You can also [build](#build) the program 
 - **Tabs**, each with a session and a transaction of its own: a long query in one
   does not hold up another. Their texts are still there after a restart.
 - **Results** in a table that loads more rows as you scroll. Select cells and copy
-  them with `Ctrl+C`; a double click shows a long value completely.
+  them with `Ctrl+C`.
+- **Changing values** in the table: a double click opens a cell, the changes are collected,
+  and Ferrit shows the `UPDATE` statements before anything is saved.
 - **Sort and filter** of the result: click on the name of a column, type into "Filter rows",
   or choose "Only rows with this value" in the menu of a cell. This works on the rows the
   table has loaded; if the query has more, Ferrit says so and "Load more" fetches them.
@@ -76,6 +78,7 @@ compare it with `Get-FileHash <file>`. You can also [build](#build) the program 
 | `Ctrl+B` | Hide or show the sidebar |
 | `Ctrl+K` | Search tables and code |
 | `Ctrl+Shift+L` | Filter the rows of the result |
+| `Enter` or `F2` on a cell | Change the value; then `Enter` goes down, `Tab` to the right, `Esc` undoes |
 | `Ctrl+Space` | Complete |
 | `Ctrl+Shift+F` | Format the selection, or everything |
 | `Ctrl+T`, `Ctrl+W`, `Ctrl+Shift+T` | New tab, close it, open the last closed one again |
@@ -118,6 +121,20 @@ people: for that, give the database user only the rights it needs.
   letting a Commit look like a success.
 - PL/SQL blocks end with a line that contains only `/`, as in SQL*Plus.
 - `COPY` with `STDIN` or `STDOUT` is not supported.
+
+## Changing values
+
+- It works when the query reads from one table and has its primary key in the result, on
+  PostgreSQL, SQLite, MySQL and MariaDB. Which table and column a value comes from is told by
+  the database itself. Otherwise a double click shows the value and the reason.
+- "Review and save" shows one `UPDATE` for each row. They run in one transaction, all or none.
+- Each one finds its row by the primary key **and** by the old values. If somebody else has
+  changed them in the meantime, it changes no row, and Ferrit takes everything back.
+  Columns of the type `FLOAT` in MySQL are left out of this check, because they cannot be
+  compared exactly.
+- If you have a transaction open, or "Commit after every statement" is switched off, the
+  changes wait for Commit. After a Rollback the table shows the old values again.
+- Computed columns and binary values cannot be changed, and rows cannot be added or deleted.
 
 ## Plans
 

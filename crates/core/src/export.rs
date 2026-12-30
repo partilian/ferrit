@@ -226,7 +226,7 @@ mod tests {
     use super::*;
 
     fn export(name: &str, format: Format) -> (Exported, Vec<u8>) {
-        let column = |name: &str, numeric| Column { name: name.into(), type_name: String::new(), numeric };
+        let column = |name: &str, numeric| Column { name: name.into(), numeric, ..Column::default() };
         let columns = [column("id", true), column("te;xt", false), column("id", true)];
         let row = |values: [Option<&str>; 3]| values.map(|v| v.map(String::from)).to_vec();
         let rows = [row([Some("1.50"), Some("a \"b\"\nc,d"), None]), row([Some("NaN"), Some(""), Some("12345678901234567890")])];
@@ -269,7 +269,7 @@ mod tests {
     fn a_failure_keeps_the_old_file() {
         let path = std::env::temp_dir().join(format!("ferrit-export-{}-old.csv", std::process::id()));
         std::fs::write(&path, "old").unwrap();
-        let columns = [Column { name: "a".into(), type_name: String::new(), numeric: false }];
+        let columns = [Column { name: "a".into(), ..Column::default() }];
         assert!(write(&path, Format::Csv, &columns, |_| anyhow::bail!("no")).is_err());
         assert_eq!(std::fs::read_to_string(&path).unwrap(), "old");
         std::fs::remove_file(&path).unwrap();

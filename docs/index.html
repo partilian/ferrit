@@ -262,6 +262,7 @@ footer .line .round:hover { transform: translateY(-50%) scale(1.05); }
       <details name="what"><summary>Shows who waits<span class="plus"></span></summary><div><svg data-icon="clock" viewBox="0 0 44 40" aria-hidden="true"></svg><p>Every session of the server, what it runs, which locks it holds, and who stands in line behind it. Stop one statement, or end the whole session.</p></div></details>
       <details name="what"><summary>Asks before it hurts<span class="plus"></span></summary><div><svg data-icon="stop" viewBox="0 0 44 40" aria-hidden="true"></svg><p>A <code>DELETE</code> without <code>WHERE</code> never runs without a question. The window has a frame in the color of the connection, so production looks like production. A read-only connection changes nothing.</p></div></details>
       <details name="what"><summary>Finds the difference<span class="plus"></span></summary><div><svg data-icon="diff" viewBox="0 0 44 40" aria-hidden="true"></svg><p>Compare two schemas, also on two servers, line by line. Ferrit writes a script that creates what is missing, and leaves it to you to run it.</p></div></details>
+      <details name="what"><summary>Shows before it saves<span class="plus"></span></summary><div><svg data-icon="pen" viewBox="0 0 44 40" aria-hidden="true"></svg><p>Change a value right in the table. Ferrit shows the <code>UPDATE</code> before anything is saved, and saves nothing at all if somebody else has changed the row in the meantime.</p></div></details>
       <details name="what"><summary>Never loads too much<span class="plus"></span></summary><div><svg data-icon="rows" viewBox="0 0 44 40" aria-hidden="true"></svg><p>A million rows open as fast as five hundred, because Ferrit reads on only while you scroll. When you do want them all, they go to Excel, CSV or JSON.</p></div></details>
       <details name="what"><summary>Keeps things apart<span class="plus"></span></summary><div><svg data-icon="tabs" viewBox="0 0 44 40" aria-hidden="true"></svg><p>Each tab has a session and a transaction of its own. A long query in one does not hold up another, and Ferrit warns you before it throws away what you have not committed.</p></div></details>
       <details name="what"><summary>Needs no account<span class="plus"></span></summary><div><svg data-icon="key" viewBox="0 0 44 40" aria-hidden="true"></svg><p>Nothing to sign up for, no cloud. Passwords are kept in Windows Credential Manager, or asked for every time. The source code is open.</p></div></details>
@@ -328,9 +329,9 @@ footer .line .round:hover { transform: translateY(-50%) scale(1.05); }
     <ol class="steps">
       <li>
         <h3>Download and unpack</h3><p>In PowerShell, or with the <a href="https://github.com/partilian/ferrit/releases/latest">zip file</a> from the release page. Choose a folder that can stay.</p>
-        <div class="term code"><pre>Invoke-WebRequest https://github.com/partilian/ferrit/releases/download/v0.4.0/ferrit-0.4.0-x86_64-windows.zip -OutFile ferrit.zip
+        <div class="term code"><pre>Invoke-WebRequest https://github.com/partilian/ferrit/releases/download/v0.5.0/ferrit-0.5.0-x86_64-windows.zip -OutFile ferrit.zip
 Expand-Archive ferrit.zip .
-cd ferrit-0.4.0-x86_64-windows</pre></div>
+cd ferrit-0.5.0-x86_64-windows</pre></div>
       </li>
       <li>
         <h3>Start it</h3><p>No service, no rights of an administrator.</p>
@@ -355,6 +356,7 @@ cd ferrit-0.4.0-x86_64-windows</pre></div>
         <tr><td>How was it created?</td><td>Right click, Open DDL</td></tr>
         <tr><td>What did I run yesterday?</td><td>History</td></tr>
         <tr><td>Can the others have it in Excel?</td><td>Export</td></tr>
+        <tr><td>How do I fix this one value?</td><td>Double click, then Review and save</td></tr>
         <tr><td>Can I take that back?</td><td>Rollback, until you commit</td></tr>
       </tbody>
     </table>
@@ -368,7 +370,7 @@ cd ferrit-0.4.0-x86_64-windows</pre></div>
     </div>
     <div>
       <p>Not there yet:</p>
-      <ul><li>Editing rows in the table</li><li>An installer and automatic updates</li><li>macOS and Linux</li></ul>
+      <ul><li>Adding and deleting rows in the table</li><li>An installer and automatic updates</li><li>macOS and Linux</li></ul>
     </div>
   </section>
 </main>
@@ -382,7 +384,7 @@ cd ferrit-0.4.0-x86_64-windows</pre></div>
       <a href="guide.html">User guide</a>
       <a href="https://github.com/partilian/ferrit/releases/latest">Latest release</a>
     </div>
-    <div class="last"><span>Free software, GPL 2 or later</span><span>Version 0.4.0</span></div>
+    <div class="last"><span>Free software, GPL 2 or later</span><span>Version 0.5.0</span></div>
   </div>
   <svg id="end" aria-hidden="true"></svg>
 </footer>
@@ -409,6 +411,7 @@ const ICONS = {
   diff: ["####...####", "#..#...#..#", "####...####", "#..#...#..#", "oooo...#..#", "oooo...####", "#..#...oooo", "####...oooo", "#..#...#..#", "####...####"],
   rows: ["###########", "#.........#", "###########", "#.........#", "###########", "ooooooooooo", "...........", "#.#.#.#.#.#", "...........", "..#.#.#.#.."],
   tabs: ["####.......", "#..#oooo...", "#..#o..o...", "###########", "#.........#", "#.........#", "#.........#", "#.........#", "#.........#", "###########"],
+  pen: ["........##.", ".......#..#", "......#..#.", ".....#..#..", "....#..#...", "...#..#....", "..#..#.....", ".oo.#......", ".ooo.......", "ooooooooooo"],
   key: ["..####.....", ".#....#....", "#......#...", "#..oo..####", "#..oo..####", "#......#.##", ".#....#..#.", "..####...#.", "...........", "..........."],
 };
 for (const svg of document.querySelectorAll("[data-icon]")) {

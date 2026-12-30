@@ -3,8 +3,8 @@ mod plan;
 
 use anyhow::{Context, Error, Result, anyhow, bail};
 use ferrit_driver::{
-    Activity, Column, Done, Driver, Flow, Kind, Lock, Object, Peer, ObjectKind, Row, Session, Sink, Ssl, Table, TableColumn, Target, plan::Plan, quote,
-    script::words, tables,
+    Activity, Column, Done, Driver, EditTarget, Flow, Kind, Lock, Object, Peer, ObjectKind, Origin, Row, Session, Sink, Ssl, Table, TableColumn, Target, plan::Plan, quote,
+    edit_target, script::words, single_table, tables,
 };
 use futures_util::{TryStreamExt, pin_mut};
 use native_tls::TlsConnector;
@@ -163,6 +163,12 @@ impl Open {
             name: column.name().to_string(),
             type_name: column.type_().name().to_string(),
             numeric: is_numeric(column.type_()),
+            origin: match (column.table_oid(), column.column_id()) {
+                (Some(table), Some(column)) if table != 0 && column > 0 => {
+                    Some(Origin { schema: String::new(), table: table.to_string(), column: column.to_string() })
+                }
+                _ => None,
+            },
         });
         sink.columns(columns.collect());
         let declare = format!("DECLARE {CURSOR} NO SCROLL CURSOR FOR {sql}");
@@ -205,7 +211,7 @@ impl Open {
                     let columns = columns.iter().map(|column| Column {
                         name: column.name().to_string(),
                         type_name: String::new(),
-                        numeric: false,
+                        ..Column::default()
                     });
                     sink.columns(columns.collect());
                 }
@@ -367,7 +373,7 @@ impl Session for Open {
     fn table_columns(&mut self, schema: &str, table: &str) -> Result<Vec<TableColumn>> {
         let sql = "SELECT a.attname::text, format_type(a.atttypid, a.atttypmod), NOT a.attnotnull,
                           EXISTS (SELECT 1 FROM pg_index i WHERE i.indrelid = c.oid AND i.indisprimary
-                                  AND a.attnum = ANY (i.indkey))
+                                  AND a.attnum = ANY (i.indkey)), a.attgenerated <> '' OR a.attidentity = 'a'
                    FROM pg_attribute a JOIN pg_class c ON c.oid = a.attrelid JOIN pg_namespace n ON n.oid = c.relnamespace
                    WHERE n.nspname = $1 AND c.relname = $2 AND a.attnum > 0 AND NOT a.attisdropped
                    ORDER BY a.attnum";
@@ -379,6 +385,7 @@ impl Session for Open {
                 type_name: row.try_get(1)?,
                 nullable: row.try_get(2)?,
                 primary_key: row.try_get(3)?,
+                computed: row.try_get(4)?,
             })
         };
         rows.iter().map(column).collect()
@@ -396,6 +403,28 @@ impl Session for Open {
 
     fn ddl(&mut self, schema: &str, name: &str, kind: ObjectKind) -> Result<String> {
         self.definition(schema, name, kind)
+    }
+
+    fn edit_target(&mut self, origins: &[Option<Origin>]) -> Result<EditTarget> {
+        let oid: u32 = single_table(origins)?.1.parse()?;
+        let sql = "SELECT n.nspname::text, c.relname::text, a.attnum, a.attname::text FROM pg_class c
+                   JOIN pg_namespace n ON n.oid = c.relnamespace JOIN pg_attribute a ON a.attrelid = c.oid
+                   WHERE c.oid = $1 AND a.attnum > 0 AND NOT a.attisdropped";
+        let rows = self.runtime.block_on(self.client.query(sql, &[&oid])).map_err(explain)?;
+        let first = rows.first().context("the table does not exist any more")?;
+        let (schema, table): (String, String) = (first.try_get(0)?, first.try_get(1)?);
+        let mut names = Vec::new();
+        for origin in origins {
+            let Some(origin) = origin else {
+                names.push(None);
+                continue;
+            };
+            let number: i16 = origin.column.parse()?;
+            let row = rows.iter().find(|row| row.try_get::<_, i16>(2).is_ok_and(|n| n == number));
+            names.push(Some(row.context("a column does not exist any more")?.try_get(3)?));
+        }
+        let columns = self.table_columns(&schema, &table)?;
+        edit_target(&schema, &table, &columns, &names)
     }
 
     fn activity(&mut self) -> Result<Activity> {

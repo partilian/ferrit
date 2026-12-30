@@ -4,7 +4,7 @@ mod plan;
 
 use anyhow::{Context, Error, Result, anyhow, bail, ensure};
 use ferrit_driver::{
-    Activity, Column, Done, Driver, Flow, Kind, Lock, Object, Peer, ObjectKind, Parameter, Routine, Row, Session, Sink, Ssl, Table,
+    Activity, Column, Done, Driver, Flow, Kind, Lock, Object, Peer, ObjectKind, Origin, Parameter, Routine, Row, Session, Sink, Ssl, Table,
     TableColumn, Target, hex,
     plan::Plan,
     script::words,
@@ -136,7 +136,13 @@ fn describe(column: &mysql::Column) -> Column {
         _ if bytes => ("blob", false),
         _ => ("text", false),
     };
-    Column { name: column.name_str().into_owned(), type_name: type_name.into(), numeric }
+    let origin = Origin {
+        schema: column.schema_str().into_owned(),
+        table: column.org_table_str().into_owned(),
+        column: column.org_name_str().into_owned(),
+    };
+    let origin = (!origin.table.is_empty() && !origin.column.is_empty()).then_some(origin);
+    Column { name: column.name_str().into_owned(), type_name: type_name.into(), numeric, origin }
 }
 
 /// What a statement is, as far as transactions are concerned.
@@ -394,12 +400,12 @@ impl Session for Open {
 
     fn table_columns(&mut self, schema: &str, table: &str) -> Result<Vec<TableColumn>> {
         let schema = self.schema(schema)?;
-        let sql = "SELECT column_name, column_type, is_nullable, column_key FROM information_schema.columns
+        let sql = "SELECT column_name, column_type, is_nullable, column_key, extra FROM information_schema.columns
                    WHERE table_schema = ? AND table_name = ? ORDER BY ordinal_position";
         let column = |row: Row| {
             let mut values = row.into_iter().map(Option::unwrap_or_default);
             let mut next = || values.next().unwrap_or_default();
-            TableColumn { name: next(), type_name: next(), nullable: next() == "YES", primary_key: next() == "PRI" }
+            TableColumn { name: next(), type_name: next(), nullable: next() == "YES", primary_key: next() == "PRI", computed: matches!(next().as_str(), "VIRTUAL GENERATED" | "STORED GENERATED" | "PERSISTENT GENERATED") }
         };
         Ok(self.rows(sql, &[&schema, table])?.into_iter().map(column).collect())
     }

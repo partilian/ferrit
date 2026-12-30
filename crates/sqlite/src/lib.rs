@@ -1,6 +1,6 @@
 use anyhow::{Context, Result, anyhow, bail, ensure};
 use ferrit_driver::{
-    Activity, Column, Done, Driver, Flow, Object, ObjectKind, Row, Session, Sink, Table, TableColumn, Target, hex,
+    Activity, Column, Done, Driver, Flow, Object, ObjectKind, Origin, Row, Session, Sink, Table, TableColumn, Target, hex,
     plan::{Node, Plan, tree},
     quote,
 };
@@ -52,22 +52,35 @@ impl Open {
         if !self.autocommit && self.db.is_autocommit() && !statement.readonly() && !own_transaction {
             self.db.execute_batch("BEGIN")?;
         }
-        let before = self.db.total_changes();
         if count == 0 {
             statement.raw_execute()?;
         } else {
             // SQLite has no fixed column types, so the first page decides what is a number
-            let names: Vec<String> = statement.column_names().into_iter().map(String::from).collect();
+            let names: Vec<(String, Option<Origin>)> = statement
+                .columns_with_metadata()
+                .iter()
+                .map(|column| {
+                    let origin = match (column.database_name(), column.table_name(), column.origin_name()) {
+                        // Names of attached files would need more than the tree knows
+                        (Some("main"), Some(table), Some(column)) => {
+                            Some(Origin { schema: String::new(), table: table.into(), column: column.into() })
+                        }
+                        _ => None,
+                    };
+                    (column.name().to_string(), origin)
+                })
+                .collect();
             let size = sink.page_size().max(1);
             let mut rows = statement.raw_query();
             let mut page: Vec<Row> = Vec::new();
             let mut numbers = vec![(false, false); count];
             let mut described = false;
             let describe = |numbers: &[(bool, bool)], sink: &mut dyn Sink| {
-                let columns = names.iter().zip(numbers).map(|(name, &(number, other))| Column {
+                let columns = names.iter().zip(numbers).map(|((name, origin), &(number, other))| Column {
                     name: name.clone(),
                     type_name: String::new(),
                     numeric: number && !other,
+                    origin: origin.clone(),
                 });
                 sink.columns(columns.collect());
             };
@@ -96,7 +109,7 @@ impl Open {
             }
         }
         let changes = matches!(first.as_str(), "insert" | "update" | "delete" | "replace" | "with");
-        let affected = (changes && !statement.readonly()).then(|| self.db.total_changes() - before);
+        let affected = (changes && !statement.readonly()).then(|| self.db.changes());
         Ok(Done { affected, output: Vec::new() })
     }
 }
@@ -177,6 +190,8 @@ impl Session for Open {
                 type_name: row.get("type")?,
                 nullable: !row.get::<_, bool>("notnull")?,
                 primary_key: row.get::<_, i64>("pk")? > 0,
+                // 2 and 3 are virtual and stored columns
+                computed: row.get::<_, i64>("hidden")? > 1,
             })
         })?;
         Ok(columns.collect::<rusqlite::Result<_>>()?)
@@ -323,6 +338,22 @@ mod tests {
         assert_eq!(sink.rows.len(), 1);
         assert_eq!(open.plan("select nonsense", false).unwrap_err().to_string(), "no such column: nonsense");
         assert!(open.plan("select 1", true).is_err());
+    }
+
+    #[test]
+    fn tables_behind_a_result() {
+        let mut open = open(true);
+        open.run("create table u (id integer primary key, twice int generated always as (id * 2))", &mut Collect::default()).unwrap();
+        let mut target = |sql: &str| {
+            let mut sink = Collect::default();
+            open.run(sql, &mut sink).unwrap();
+            open.edit_target(&sink.columns.into_iter().map(|c| c.origin).collect::<Vec<_>>())
+        };
+        let found = target("select x, upper(name), id as number from t").unwrap();
+        assert_eq!(found.table, "t");
+        assert!(found.columns[1].is_none() && found.columns[2].as_ref().unwrap().primary_key);
+        assert!(target("select id, twice from u").unwrap().columns[1].as_ref().unwrap().computed);
+        assert!(target("select t.id, u.id from t join u on 1").is_err() && target("select name from t").is_err());
     }
 
     #[test]

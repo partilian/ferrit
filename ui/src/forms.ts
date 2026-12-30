@@ -1,6 +1,7 @@
 import { open as chooseFile, save } from '@tauri-apps/plugin-dialog'
 import { api, type Connection, type Kind, type Format, type Settings, type Ssl, type Statement } from './api'
 import { dialog, el } from './dom'
+import type { RowEdit } from './edits'
 
 export const COLORS: [string, string][] = [
   ['gray', 'Gray'], ['green', 'Green'], ['blue', 'Blue'], ['violet', 'Violet'], ['yellow', 'Yellow'], ['red', 'Red'],
@@ -181,4 +182,32 @@ export async function askExport(name: string, rows: string): Promise<{ format: F
   const [, label, extension] = FORMATS.find(([id]) => id === format)!
   const path = await save({ title: 'Export the result', defaultPath: `${name}.${extension}`, filters: [{ name: label, extensions: [extension] }] })
   return path ? { format, path } : undefined
+}
+
+/** A larger field for long values, and the way to NULL. Resolves with undefined if nothing should change. */
+export function editValue(name: string, value: string | null, nullable: boolean): Promise<{ value: string | null } | undefined> {
+  return dialog(name, close => {
+    const text = el('textarea', { value: value ?? '', spellcheck: false, autofocus: true, 'aria-label': `New value of ${name}` })
+    const none = el('input', { type: 'checkbox', checked: value === null })
+    const adapt = () => { text.disabled = none.checked }
+    none.addEventListener('change', adapt)
+    adapt()
+    const submit = (e: Event) => { e.preventDefault(); close({ value: none.checked ? null : text.value }) }
+    return [el('form', { onsubmit: submit }, el('div', { className: 'field' }, text),
+      ...(nullable || value === null ? [el('label', { className: 'check' }, none, 'NULL, no value')] : []),
+      el('footer', {}, el('button', { type: 'button', onclick: () => close() }, 'Close'), el('button', { className: 'main' }, 'Change')))]
+  })
+}
+
+/** Shows the statements before they run. */
+export async function confirmEdits(connection: Connection, edits: RowEdit[], commits: boolean): Promise<boolean> {
+  const rows = edits.length === 1 ? 'one row' : `${edits.length} rows`
+  const yes = await dialog<boolean>(`Save changes to ${connection.name}?`, close => [
+    ...(connection.production ? [el('p', { className: 'production' }, 'This is a production database.')] : []),
+    el('p', {}, `These statements change ${rows}, all or none of them. ${commits ? 'They are committed at once.' : 'They wait for Commit after that.'}`),
+    el('pre', { className: 'value edits', tabIndex: 0 }, edits.map(e => `${e.update};`).join('\n')),
+    el('footer', {}, el('button', { type: 'button', autofocus: true, onclick: () => close(false) }, 'Go back'),
+      el('button', { type: 'button', className: connection.production ? 'danger' : 'main', onclick: () => close(true) }, 'Save')),
+  ])
+  return yes === true
 }

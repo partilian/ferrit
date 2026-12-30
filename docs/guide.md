@@ -11,6 +11,7 @@ do. The shop on the screens is invented.
 - [Look around](#look-around)
 - [Write and run SQL](#write-and-run-sql)
 - [Work with the result](#work-with-the-result)
+- [Change values](#change-values)
 - [Export](#export)
 - [Transactions](#transactions)
 - [Protection against mistakes](#protection-against-mistakes)
@@ -37,10 +38,10 @@ You need Windows 11, 64-bit. Rights of an administrator are not needed.
 Choose a folder that can stay.
 
 ```
-Invoke-WebRequest https://github.com/partilian/ferrit/releases/download/v0.4.0/ferrit-0.4.0-x86_64-windows.zip -OutFile ferrit.zip
+Invoke-WebRequest https://github.com/partilian/ferrit/releases/download/v0.5.0/ferrit-0.5.0-x86_64-windows.zip -OutFile ferrit.zip
 Get-FileHash ferrit.zip
 Expand-Archive ferrit.zip .
-cd ferrit-0.4.0-x86_64-windows
+cd ferrit-0.5.0-x86_64-windows
 ```
 
 The release page shows the SHA-256 of the file. It has to be the same as the one from
@@ -129,7 +130,7 @@ Ferrit reads the first 500 rows, and more as you scroll. The number is in the se
 
 - **Select** cells with the mouse, or with `Shift` and the arrow keys. `Ctrl+C` copies them for a
   spreadsheet.
-- **A long value** opens completely with a double click.
+- **A long value** opens completely with "Show value" in the menu of the right mouse button.
 - **Sort** with a click on the name of a column: rising, falling, and back.
 - **Filter** with a text in "Filter rows", or with the right mouse button: "Only rows with this
   value" and "Without this value".
@@ -140,6 +141,33 @@ Ferrit reads the first 500 rows, and more as you scroll. The number is in the se
 
 Sort and filter know only the rows that are loaded. If the query has more, Ferrit says so,
 and "Load more" fetches up to 200,000 at a time.
+
+## Change values
+
+A double click on a cell opens it. Type the new value and press `Enter`; `Esc` leaves the old one.
+Changed cells are yellow, and nothing is saved yet.
+
+![Two changed values, not saved yet](images/changes.png)
+
+**Review and save** shows the statements first. Read them, then save.
+
+![The UPDATE statements before they run](images/review.png)
+
+- All changes are saved together or not at all.
+- Every statement finds its row by the primary key and by the old value. If somebody else was
+  faster, Ferrit saves nothing and says so. Run the query again to see what is there now.
+- With "Commit after every statement" switched off, the changes wait for Commit. After a
+  Rollback the table shows the old values again.
+- After saving, the table shows what the database has made of your values, for example
+  `99.00` for `99`.
+
+The right mouse button has more: "Edit in a window" for long texts, "Set to NULL", and "Undo this
+change". With the keyboard, `Enter` or `F2` opens a cell and `Tab` goes to the next one.
+
+**It does not open?** Then Ferrit shows the value and the reason. The query has to read from
+one table, and the primary key has to be in the result. `SELECT *` from a table with a primary key
+always works. Views, joins, computed columns and binary values cannot be changed here, and
+neither can rows of Oracle yet.
 
 ## Export
 
@@ -299,6 +327,7 @@ number of rows that are read at once, and the folder of the Oracle client.
 | `Ctrl+Shift+F` | Format the selection, or everything |
 | `Ctrl+K` | Search tables and code |
 | `Ctrl+Shift+L` | Filter the rows of the result |
+| `Enter`, `F2` | Change the marked cell |
 | `Ctrl+B` | Hide or show the sidebar |
 | `Ctrl+T`, `Ctrl+W` | New tab, close it |
 | `Ctrl+Shift+T` | Open the last closed tab again |
@@ -387,7 +416,7 @@ and data that you do not want to make public.
 
 ## What it cannot do
 
-- Change values in the table. Write an `UPDATE` instead.
+- Add or delete rows in the table. Write an `INSERT` or `DELETE` instead.
 - Run on macOS or Linux. The code is written with them in mind, but nobody has tried.
 - Install itself or update itself.
 - Connect through an SSH tunnel. Open the tunnel yourself and connect to `localhost`.

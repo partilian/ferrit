@@ -2,6 +2,7 @@
 //! history and settings.
 
 mod export;
+mod rows;
 mod secret;
 mod session;
 mod store;
@@ -9,7 +10,8 @@ mod store;
 pub use ferrit_driver::script::{Statement, split};
 pub use export::{Exported, Format};
 pub use ferrit_driver::plan::Plan;
-pub use ferrit_driver::{Activity, Column, Kind, Object, ObjectKind, Routine, Row, Ssl, Table, TableColumn, Target};
+pub use ferrit_driver::{Activity, Column, EditTarget, Origin, Kind, Object, ObjectKind, Routine, Row, Ssl, Table, TableColumn, Target};
+pub use rows::{RowChange, SavedRows};
 pub use session::{Answer, Opened};
 pub use store::{Connection, HistoryEntry, Settings, Snippet};
 
@@ -193,6 +195,33 @@ impl Workbench {
         // A full disk must not hide the result of the query
         let _ = lock(&self.store).remember(name, sql, ms, error.as_deref());
         answer.map(|answer| Answer { ms, ..answer })
+    }
+
+    /// The table behind a result, or why its rows cannot be changed.
+    pub fn edit_target(&self, tab: u64, origins: Vec<Option<Origin>>) -> Result<EditTarget> {
+        let tab = self.tab(tab)?;
+        ensure!(!tab.connection.connection.target.read_only, "the connection is read-only");
+        tab.connection.tree.call(move |s| s.edit_target(&origins))?
+    }
+
+    /// Runs changes of single rows, all or none of them, in the transaction of the tab.
+    /// Returns the new values, as far as the rows can be read again.
+    pub fn save_rows(&self, tab: u64, changes: Vec<RowChange>) -> Result<SavedRows> {
+        let tab = self.tab(tab)?;
+        let Connection { name, target, .. } = &tab.connection.connection;
+        ensure!(!target.read_only, "{name} is read-only");
+        for change in &changes {
+            let first = |sql: &str| words(sql, target.kind).into_iter().next().unwrap_or_default();
+            let one = split(&change.update, target.kind).len() == 1 && split(&change.read, target.kind).len() == 1;
+            ensure!(one && first(&change.update) == "update" && first(&change.read) == "select", "this is no change of a row");
+        }
+        let text = changes.iter().map(|c| format!("{};", c.update)).collect::<Vec<_>>().join("\n");
+        let autocommit = target.autocommit;
+        let started = Instant::now();
+        let result = tab.work.call_long(move |s| rows::save(s, &changes, autocommit)).and_then(|result| result);
+        let error = result.as_ref().err().map(|e| format!("{e:#}"));
+        let _ = lock(&self.store).remember(name, &text, started.elapsed().as_millis() as u64, error.as_deref());
+        result
     }
 
     /// How the database is going to run a statement, or with `measure` how it did.

@@ -4,7 +4,7 @@
 pub mod plan;
 pub mod script;
 
-use anyhow::Result;
+use anyhow::{Context, Result, ensure};
 use serde::{Deserialize, Serialize};
 use std::sync::Arc;
 
@@ -63,13 +63,59 @@ impl Default for Target {
     }
 }
 
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Column {
     pub name: String,
     #[serde(rename = "type")]
     pub type_name: String,
     /// Shown right-aligned.
     pub numeric: bool,
+    /// Where the values come from, if the database says so and they are not computed.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub origin: Option<Origin>,
+}
+
+/// The column of a table behind the column of a result. The words are those of the
+/// driver: PostgreSQL has numbers here, which `edit_target` turns into names.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Origin {
+    pub schema: String,
+    pub table: String,
+    pub column: String,
+}
+
+/// The one table whose rows a result shows, for changing them.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+pub struct EditTarget {
+    pub schema: String,
+    pub table: String,
+    /// For each column of the result the one of the table, or none for a computed one.
+    pub columns: Vec<Option<TableColumn>>,
+}
+
+/// Finds the only table of a result.
+pub fn single_table(origins: &[Option<Origin>]) -> Result<(&str, &str)> {
+    let mut found: Option<(&str, &str)> = None;
+    for origin in origins.iter().flatten() {
+        let table = (origin.schema.as_str(), origin.table.as_str());
+        ensure!(found.is_none_or(|other| other == table), "the rows come from more than one table");
+        found = Some(table);
+    }
+    found.context("the values are computed, not read from a table")
+}
+
+/// Matches the columns of a result with those of its table, and makes sure that every row
+/// can be found again. `names` are the columns of the table behind those of the result.
+pub fn edit_target(schema: &str, table: &str, columns: &[TableColumn], names: &[Option<String>]) -> Result<EditTarget> {
+    let keys: Vec<&TableColumn> = columns.iter().filter(|c| c.primary_key).collect();
+    ensure!(!keys.is_empty(), "{table} has no primary key, so a row cannot be found for certain. Views have none either");
+    for key in keys {
+        let times = names.iter().flatten().filter(|name| **name == key.name).count();
+        ensure!(times > 0, "the primary key {} is not in the result", key.name);
+        ensure!(times == 1, "the primary key {} is in the result more than once", key.name);
+    }
+    let find = |name: &Option<String>| name.as_ref().and_then(|name| columns.iter().find(|c| c.name == *name)).cloned();
+    Ok(EditTarget { schema: schema.into(), table: table.into(), columns: names.iter().map(find).collect() })
 }
 
 /// Values as text; `None` is NULL.
@@ -143,6 +189,8 @@ pub struct TableColumn {
     pub type_name: String,
     pub nullable: bool,
     pub primary_key: bool,
+    /// The database computes it, so nobody can set it.
+    pub computed: bool,
 }
 
 /// A table or view with its columns, for completion.
@@ -242,6 +290,14 @@ pub trait Session: Send {
     /// and what it changes is rolled back.
     fn plan(&mut self, sql: &str, measure: bool) -> Result<plan::Plan>;
 
+    /// The table behind a result, or why its rows cannot be changed.
+    fn edit_target(&mut self, origins: &[Option<Origin>]) -> Result<EditTarget> {
+        let (schema, table) = single_table(origins)?;
+        let columns = self.table_columns(schema, table)?;
+        let names: Vec<_> = origins.iter().map(|o| o.as_ref().map(|o| o.column.clone())).collect();
+        edit_target(schema, table, &columns, &names)
+    }
+
     /// All other sessions of the server.
     fn activity(&mut self) -> Result<Activity>;
     /// Stops the statement of another session, or with `disconnect` the whole session.
@@ -284,5 +340,28 @@ impl Sink for Collect {
     fn page(&mut self, rows: Vec<Row>) -> Flow {
         self.rows.extend(rows);
         Flow::Continue
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn rows_that_can_be_found_again() {
+        let origin = |table: &str, column: &str| Some(Origin { schema: "s".into(), table: table.into(), column: column.into() });
+        assert_eq!(single_table(&[None, origin("t", "a"), origin("t", "b")]).unwrap(), ("s", "t"));
+        assert!(single_table(&[origin("t", "a"), origin("u", "a")]).is_err());
+        assert!(single_table(&[None]).is_err());
+
+        let column = |name: &str, primary_key| TableColumn { name: name.into(), type_name: "int".into(), nullable: true, primary_key, computed: false };
+        let columns = [column("a", true), column("b", true), column("c", false)];
+        let names = |list: &[&str]| list.iter().map(|n| (!n.is_empty()).then(|| n.to_string())).collect::<Vec<_>>();
+        let target = edit_target("s", "t", &columns, &names(&["c", "", "b", "a", "c"])).unwrap();
+        assert_eq!(target.columns.iter().map(|c| c.as_ref().map(|c| c.name.as_str())).collect::<Vec<_>>(), [Some("c"), None, Some("b"), Some("a"), Some("c")]);
+        for wrong in [names(&["a", "c"]), names(&["a", "b", "a"])] {
+            assert!(edit_target("s", "t", &columns, &wrong).is_err());
+        }
+        assert!(edit_target("s", "t", &columns[2..], &names(&["c"])).unwrap_err().to_string().contains("no primary key"));
     }
 }

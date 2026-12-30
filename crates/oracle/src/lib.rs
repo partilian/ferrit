@@ -2,7 +2,7 @@ mod source;
 
 use anyhow::{Context, Result, anyhow, bail, ensure};
 use ferrit_driver::{
-    Activity, Column, Done, Driver, Flow, Kind, Lock, Object, Peer, ObjectKind, Parameter, Routine, Row, Session, Sink, Table, TableColumn,
+    Activity, Column, Done, Driver, EditTarget, Flow, Kind, Lock, Object, Peer, ObjectKind, Origin, Parameter, Routine, Row, Session, Sink, Table, TableColumn,
     Target, hex,
     plan::{Node, Plan, tree},
     script::words,
@@ -85,6 +85,7 @@ impl Open {
                 name: column.name().to_string(),
                 type_name: column.oracle_type().to_string(),
                 numeric: is_numeric(column.oracle_type()),
+                origin: None,
             });
             sink.columns(columns.collect());
             let mut page: Vec<Row> = Vec::new();
@@ -296,7 +297,7 @@ impl Session for Open {
         let mut columns = Vec::new();
         for row in rows {
             let (name, type_name, nullable, keys) = row?;
-            columns.push(TableColumn { name, type_name, nullable: nullable == "Y", primary_key: keys > 0 });
+            columns.push(TableColumn { name, type_name, nullable: nullable == "Y", primary_key: keys > 0, computed: false });
         }
         Ok(columns)
     }
@@ -399,6 +400,10 @@ impl Session for Open {
             }
         }
         Ok(routines.into_iter().map(|(_, routine)| routine).collect())
+    }
+
+    fn edit_target(&mut self, _origins: &[Option<Origin>]) -> Result<EditTarget> {
+        bail!("Ferrit cannot change rows of Oracle yet")
     }
 
     fn activity(&mut self) -> Result<Activity> {

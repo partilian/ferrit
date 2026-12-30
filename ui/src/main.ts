@@ -1,9 +1,10 @@
 import { getCurrentWindow } from '@tauri-apps/api/window'
 import type { EditorState } from '@codemirror/state'
-import { type Answer, type Column, type Connection, type Kind, type Plan, type Row, type Settings, type Statement, type Table, api } from './api'
+import { type Answer, type Column, type Connection, type EditTarget, type Kind, type Plan, type Row, type Settings, type Statement, type Table, api } from './api'
 import { $, confirm, dialog, el } from './dom'
 import { type Catalog, Editor } from './editor'
-import { askExport, askPassword, confirmRisks, editConnection, editSettings } from './forms'
+import { type Changes, count, note, obstacle, statements } from './edits'
+import { askExport, askPassword, confirmEdits, confirmRisks, editConnection, editSettings, editValue } from './forms'
 import { format } from './format'
 import { Grid } from './grid'
 import { drawIcons, icon } from './icons'
@@ -33,6 +34,12 @@ interface Sheet {
   view: View
   /** The statement the rows are from. */
   source: string
+  /** New values that are not saved yet. */
+  changes: Changes
+  /** The table behind the rows, or why they cannot be changed. Asked for with the first change. */
+  target: Promise<EditTarget | string> | null
+  /** Old values of what was saved but not committed, for a rollback. */
+  saved: { row: Row; old: Row }[]
   more: boolean
   loading: boolean
   busy: boolean
@@ -68,6 +75,7 @@ const editor = new Editor($('editor'), () => saveSoon())
 const grid = new Grid($('result'), () => void loadMore(), {
   sort: column => { if (desk) setView({ sort: nextSort(desk.sheet.view.sort, column) }) },
   menu: (e, column, row) => cellMenu(e, column, row),
+  open: (row, column) => void openValue(row, column),
 })
 const tree = new Tree($('tree'), {
   session: id => desks.get(id)?.session,
@@ -132,7 +140,7 @@ const storeKey = (id: number) => `sheets-${id}`
 
 function newSheet(kind: Connection['target']['kind'], title: string, text = ''): Sheet {
   return {
-    title, editor: editor.create(text, kind), page: null, session: null, schema: null, columns: [], rows: [], view: emptyView(), source: '', more: false, loading: false,
+    title, editor: editor.create(text, kind), page: null, session: null, schema: null, columns: [], rows: [], view: emptyView(), source: '', changes: new Map(), target: null, saved: [], more: false, loading: false,
     busy: false, stop: false, transaction: false, status: '', messages: [], plan: null, tab: 'result',
   }
 }
@@ -258,6 +266,7 @@ async function closeSheet(sheet: Sheet) {
   const target = desk
   if (!target) return
   if (sheet.transaction && !await confirm('Uncommitted changes', `${sheet.title} has a transaction that is not committed. Closing the tab discards its changes.`, 'Discard and close')) return
+  if (!await mayLose([sheet], 'Closing the tab discards them.', 'Discard and close')) return
   if (sheet.busy && !await confirm('Statement is running', `${sheet.title} is still running a statement. Closing the tab stops it.`, 'Stop and close')) return
   keepEditor()
   const at = target.sheets.indexOf(sheet)
@@ -358,7 +367,7 @@ function draw() {
 
 function drawResult() {
   const sheet = desk?.sheet
-  if (sheet?.columns.length) grid.show(sheet.columns, sheet.rows, sheet.view)
+  if (sheet?.columns.length) grid.show(sheet.columns, sheet.rows, sheet.view, sheet.changes)
   else {
     grid.show([], [])
     $('result').replaceChildren(el('p', { className: 'empty' }, desk ? 'Rows of a query appear here.' : 'Connect to a database on the left, then run a query.'))
@@ -375,7 +384,7 @@ function setView(change: Partial<View>) {
   const sheet = desk?.sheet
   if (!sheet?.columns.length) return
   Object.assign(sheet.view, change)
-  grid.show(sheet.columns, sheet.rows, sheet.view)
+  grid.show(sheet.columns, sheet.rows, sheet.view, sheet.changes)
   drawView()
 }
 
@@ -385,6 +394,7 @@ function drawView() {
   const rows = tab === 'result' && !!sheet?.columns.length
   $('filter').hidden = !rows
   const bar = $('view-bar')
+  drawEdits(rows ? sheet : undefined)
   bar.hidden = !rows || !isActive(sheet.view)
   if (bar.hidden || !sheet) return
   const { view, columns, more } = sheet
@@ -396,6 +406,126 @@ function drawView() {
   bar.replaceChildren(...chips, el('span', { role: 'status' }, `${filtered ? `${number(grid.shown)} of ${loaded}` : loaded} ${more ? 'loaded ' : ''}rows`),
     ...(more ? [el('span', { className: 'warn' }, 'The query has more.'), el('button', { type: 'button', disabled: sheet.busy, onclick: () => void loadAll() }, 'Load more')] : []),
     el('span', { className: 'gap' }), el('button', { type: 'button', onclick: () => { $<HTMLInputElement>('filter').value = ''; setView(emptyView()) } }, 'Reset'))
+}
+
+// ---- Changing values
+
+const value = (sheet: Sheet, row: Row, column: number) => { const cells = sheet.changes.get(row); return cells?.has(column) ? cells.get(column)! : row[column] }
+
+function editTarget(target: Desk, sheet: Sheet): Promise<EditTarget | string> {
+  return sheet.target ??= (async () => {
+    if (target.connection.target.read_only) return 'The connection is read-only.'
+    // The database tells the table of each column, but not that a table was read twice
+    const { tables, local } = namesAt(sheet.source, 0, target.connection.target.kind)
+    if (tables.length !== 1 || local.length) return 'Values can be changed only if the query reads from one table.'
+    try { return await api.editTarget(sheet.session!, sheet.columns.map(c => c.origin ?? null)) }
+    catch (error) { return `${String(error).replace(/^./, c => c.toUpperCase())}.` }
+  })()
+}
+
+/** Resolves with the table if this value can be changed, or with the reason why not. */
+async function changeable(target: Desk, sheet: Sheet, row: Row, column: number): Promise<EditTarget | string> {
+  if (sheet.session === null) return 'The connection is closed.'
+  const found = await editTarget(target, sheet)
+  return typeof found === 'string' ? found : obstacle(found, sheet.columns, row, column, target.connection.target.kind) ?? found
+}
+
+function setValue(sheet: Sheet, row: Row, column: number, next: string | null) {
+  note(sheet.changes, row, column, next)
+  if (desk?.sheet === sheet) { grid.redraw(); drawView() }
+}
+
+/** Opens a value for a change, in the cell or in a window if it is long. */
+async function openValue(row: Row, column: number, large = false) {
+  const target = desk
+  const sheet = desk?.sheet
+  if (!target || !sheet || sheet.busy) return
+  const { columns } = sheet
+  const found = await changeable(target, sheet, row, column)
+  if (!shown(target, sheet) || sheet.columns !== columns || sheet.busy) return
+  const old = value(sheet, row, column)
+  if (typeof found === 'string') return grid.showValue(columns[column].name, old, `This value cannot be changed here. ${found}`)
+  if (!large && (old === null || old.length <= 200 && !/[\r\n]/.test(old))) return grid.edit(row, column, old ?? '', next => setValue(sheet, row, column, next))
+  const next = await editValue(columns[column].name, old, found.columns[column]!.nullable)
+  if (next && sheet.columns === columns) setValue(sheet, row, column, next.value)
+}
+
+async function setNull(row: Row, column: number) {
+  const target = desk
+  const sheet = desk?.sheet
+  if (!target || !sheet || sheet.busy) return
+  const { columns } = sheet
+  const found = await changeable(target, sheet, row, column)
+  if (sheet.columns !== columns) return
+  if (typeof found === 'string') return failure('Cannot change the value', found)
+  if (!found.columns[column]!.nullable) return failure('Cannot change the value', `${columns[column].name} must have a value.`)
+  setValue(sheet, row, column, null)
+}
+
+function drawEdits(sheet?: Sheet) {
+  const bar = $('edit-bar')
+  const changes = sheet ? count(sheet.changes) : 0
+  bar.hidden = !changes
+  if (!sheet || !changes) return
+  bar.replaceChildren(el('span', { role: 'status', className: 'warn' }, `${plural(changes, 'change')} in ${plural(sheet.changes.size, 'row')}, not saved`),
+    el('button', { type: 'button', className: 'main', disabled: sheet.busy, onclick: () => void saveChanges() }, 'Review and save'),
+    el('button', { type: 'button', disabled: sheet.busy, onclick: () => { grid.finishEdit(false); sheet.changes.clear(); grid.redraw(); drawView() } }, 'Discard'))
+}
+
+async function saveChanges() {
+  const target = desk
+  const sheet = desk?.sheet
+  if (!target || !sheet || sheet.busy || !sheet.changes.size) return
+  grid.finishEdit()
+  const found = await editTarget(target, sheet)
+  if (typeof found === 'string') return failure('Cannot save', found)
+  const { connection } = target
+  const edits = statements(found, sheet.columns, sheet.changes, connection.target.kind)
+  const { rows, changes } = sheet
+  if (!edits.length || !await confirmEdits(connection, edits, connection.target.autocommit && !sheet.transaction)) return
+  if (sheet.busy || sheet.rows !== rows) return failure('Nothing was saved', 'The result has changed in the meantime.')
+  const open = sheet.more
+  sheet.more = false
+  await whileBusy(target, sheet, 'Saving', async () => {
+    try {
+      const done = await api.saveRows(sheet.session!, edits.map(({ update, read }) => ({ update, read })))
+      edits.forEach(({ row, columns }, i) => {
+        const old = [...row]
+        // The database may have made something else of a value
+        const fresh = done.rows[i]
+        if (fresh) columns.forEach((column, n) => { row[column] = fresh[n] })
+        else for (const [column, next] of changes.get(row)!) row[column] = next
+        if (done.in_transaction) sheet.saved.push({ row, old })
+      })
+      changes.clear()
+      sheet.transaction = done.in_transaction
+      sheet.status = `Saved ${plural(edits.length, 'row')}.`
+      log(sheet, `Saved ${plural(edits.length, 'row')}${done.in_transaction ? ', not committed yet' : ''}.`, edits.map(e => `${e.update};`).join(' '))
+    } catch (error) {
+      sheet.status = 'Nothing was saved.'
+      log(sheet, String(error), '', true)
+      sheet.transaction = await api.inTransaction(sheet.session!).catch(() => false)
+      void failure('Nothing was saved', error)
+    }
+    if (open) log(sheet, `The table keeps its ${plural(rows.length, 'row')}. Run the query again to see more of them.`)
+  })
+  if (!shown(target, sheet)) return
+  drawMessages()
+  if (tab === 'result') setView({})
+}
+
+/** After the end of a transaction: the table shows again what the database has. */
+function settle(sheet: Sheet, undone: boolean) {
+  // Backwards, because a row may have been saved more than once
+  if (undone) for (const { row, old } of sheet.saved.reverse()) old.forEach((value, i) => { row[i] = value })
+  sheet.saved = []
+}
+
+/** Asks before changes in the table are lost. */
+async function mayLose(sheets: Sheet[], what: string, action: string): Promise<boolean> {
+  grid.finishEdit()
+  const all = sheets.reduce((sum, sheet) => sum + count(sheet.changes), 0)
+  return !all || confirm('Changes are not saved', `${plural(all, 'change')} in the table ${all === 1 ? 'is' : 'are'} not saved. ${what}`, action)
 }
 
 async function copyText(text: string) {
@@ -419,11 +549,11 @@ function cellMenu(e: MouseEvent, column: number, row: Row | null) {
   ]
   if (!row) return openMenu(e, [...sorting, null, ['Copy name', () => void copyText(columns[column].name)]])
   const cells = grid.selection()
-  const value = row[column]
-  const only = (not: boolean) => setView({ only: addOnly(view.only, { column, value, not }) })
+  const cellValue = value(sheet, row, column)
+  const only = (not: boolean) => setView({ only: addOnly(view.only, { column, value: row[column], not }) })
   const plain = (value: string | null) => { const text = value ?? ''; return /[\t\n\r"]/.test(text) ? `"${text.replaceAll('"', '""')}"` : text }
   const single = cells.rows.length === 1 && cells.columns.length === 1
-  const lines = (rows: Row[]) => single && rows === cells.rows ? value ?? '' : rows.map(r => r.map(plain).join('\t')).join('\r\n')
+  const lines = (rows: Row[]) => single && rows === cells.rows ? cellValue ?? '' : rows.map(r => r.map(plain).join('\t')).join('\r\n')
   const kind = target.connection.target.kind
   const copyInserts = () => {
     try { void copyText(inserts(sourceTable(sheet.source, kind), cells.columns, cells.rows, kind)) }
@@ -434,7 +564,9 @@ function cellMenu(e: MouseEvent, column: number, row: Row | null) {
     ['Copy with names', () => void copyText(`${cells.columns.map(c => plain(c.name)).join('\t')}\r\n${cells.rows.map(r => r.map(plain).join('\t')).join('\r\n')}`)],
     ['Copy as INSERT', copyInserts],
     null, ['Only rows with this value', () => only(false)], ['Without this value', () => only(true)],
-    null, ...sorting, null, ['Show value', () => grid.openCurrent()],
+    null, ['Edit value', () => void openValue(row, column)], ['Edit in a window', () => void openValue(row, column, true)], ['Set to NULL', () => void setNull(row, column)],
+    ...(sheet.changes.get(row)?.has(column) ? [['Undo this change', () => setValue(sheet, row, column, row[column])] as Entry] : []),
+    null, ...sorting, null, ['Show value', () => grid.showValue(columns[column].name, cellValue)],
   ])
 }
 
@@ -488,7 +620,7 @@ function showTab(next: Tab) {
     $(button.dataset.tab!).hidden = button.dataset.tab !== tab
   }
   if (tab === 'history') void loadHistory()
-  if (tab === 'result' && desk?.sheet.columns.length) grid.show(desk.sheet.columns, desk.sheet.rows, desk.sheet.view, true)
+  if (tab === 'result' && desk?.sheet.columns.length) grid.show(desk.sheet.columns, desk.sheet.rows, desk.sheet.view, desk.sheet.changes, true)
   drawView()
 }
 
@@ -566,6 +698,7 @@ async function disconnect(connection: Connection) {
   if (!old) return
   const open = old.sheets.filter(s => s.transaction).map(s => s.title)
   if (open.length && !await confirm('Uncommitted changes', `${connection.name} has transactions that are not committed: ${open.join(', ')}. Disconnecting discards their changes.`, 'Discard and disconnect')) return
+  if (!await mayLose(old.sheets, 'Disconnecting discards them.', 'Discard and disconnect')) return
   if (desk === old) save()
   for (const sheet of old.sheets) sheet.stop = true
   await api.close(old.session)
@@ -641,9 +774,13 @@ async function whileBusy(target: Desk, sheet: Sheet, word: string, work: () => P
   }
 }
 
+/** Only these certainly leave the table as it is. */
+const mayReturnRows = (sql: string) => !/^\s*(insert|update|delete|merge|commit|rollback|begin|start|create|alter|drop|truncate|set)\b/i.test(sql) || /\breturning\b/i.test(sql)
+
 async function runAll(target: Desk, sheet: Sheet, statements: Statement[], inEditor = true) {
   if (sheet.busy || !statements.length) return
   editor.closeSuggestions()
+  if (statements.some(s => mayReturnRows(s.sql)) && !await mayLose([sheet], 'A new result replaces them.', 'Discard and run') || sheet.busy) return
   const { connection } = target
   if (!connection.target.read_only) {
     const risky = statements.filter(s => s.risk === 'all-rows' || s.risk === 'structure' && connection.production)
@@ -664,14 +801,16 @@ async function runAll(target: Desk, sheet: Sheet, statements: Statement[], inEdi
       try {
         sheet.session ??= await api.openTab(target.session, sheet.schema)
         const answer = await api.run(sheet.session, statement.sql, settings.page_size)
+        const ended = sheet.transaction && answer.in_transaction === false
         sheet.transaction = answer.in_transaction ?? sheet.transaction
+        if (ended) settle(sheet, /^\s*(rollback|abort)\b/i.test(statement.sql))
         sheet.status = describe(answer)
         log(sheet, sheet.status, statement.sql)
         if (answer.output.length) log(sheet, answer.output.join('\n'))
         // Printed lines are the only result of a block
         if (answer.output.length && !answer.columns.length) next = 'messages'
         if (answer.columns.length) {
-          Object.assign(sheet, { columns: answer.columns, rows: answer.rows, more: answer.more, view: emptyView(), source: statement.sql })
+          Object.assign(sheet, { columns: answer.columns, rows: answer.rows, more: answer.more, view: emptyView(), source: statement.sql, changes: new Map(), target: null, saved: [] })
           next = 'result'
         } else {
           sheet.more = false
@@ -782,6 +921,8 @@ async function finish(how: 'commit' | 'rollback') {
   sheet.more = false
   try {
     sheet.transaction = await api[how](sheet.session)
+    settle(sheet, how === 'rollback')
+    if (shown(target, sheet) && tab === 'result') setView({})
     sheet.status = how === 'commit' ? 'Committed.' : 'Rolled back.'
     log(sheet, sheet.status)
     refresh(target)
@@ -998,6 +1139,7 @@ void getCurrentWindow().onCloseRequested(async e => {
   save()
   const open = [...desks.values()].filter(d => d.sheets.some(s => s.transaction)).map(d => d.connection.name)
   if (open.length && !await confirm('Uncommitted changes', `Not committed yet: ${open.join(', ')}. Closing Ferrit discards these changes.`, 'Discard and close')) e.preventDefault()
+  else if (!await mayLose([...desks.values()].flatMap(d => d.sheets), 'Closing Ferrit discards them.', 'Discard and close')) e.preventDefault()
 })
 
 async function openSnippets() {

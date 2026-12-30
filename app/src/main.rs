@@ -1,7 +1,7 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 use ferrit_core::{
-    Activity, Answer, Column, Connection, Exported, Format, HistoryEntry, Kind, Object, ObjectKind, Opened, Plan, Routine, Row, Settings, Snippet, Statement, Table,
+    Activity, Answer, Column, Connection, EditTarget, Exported, Format, HistoryEntry, Kind, Object, ObjectKind, Opened, Origin, Plan, Routine, Row, RowChange, SavedRows, Settings, Snippet, Statement, Table,
     TableColumn, Workbench,
 };
 use std::{path::PathBuf, sync::Arc};
@@ -152,6 +152,16 @@ async fn routines(bench: Bench<'_>, session: u64, schema: String, name: String, 
 }
 
 #[tauri::command]
+async fn edit_target(bench: Bench<'_>, tab: u64, origins: Vec<Option<Origin>>) -> Reply<EditTarget> {
+    wait(bench, move |b| b.edit_target(tab, origins)).await
+}
+
+#[tauri::command]
+async fn save_rows(bench: Bench<'_>, tab: u64, changes: Vec<RowChange>) -> Reply<SavedRows> {
+    wait(bench, move |b| b.save_rows(tab, changes)).await
+}
+
+#[tauri::command]
 async fn plan(bench: Bench<'_>, tab: u64, sql: String, measure: bool) -> Reply<Plan> {
     wait(bench, move |b| b.plan(tab, &sql, measure)).await
 }
@@ -240,7 +250,7 @@ fn main() {
         })
         .invoke_handler(tauri::generate_handler![
             split, connections, save_connection, delete_connection, test_connection, open, close, open_tab, close_tab,
-            run, more, cancel, in_transaction, catalog, export, commit, rollback, schemas, use_schema, objects, table_columns, ddl, routines, plan, activity, stop_session, snippets, save_snippet, delete_snippet, history, clear_history, settings, save_settings
+            run, more, cancel, in_transaction, catalog, export, commit, rollback, schemas, use_schema, objects, table_columns, ddl, routines, edit_target, save_rows, plan, activity, stop_session, snippets, save_snippet, delete_snippet, history, clear_history, settings, save_settings
         ])
         .run(tauri::generate_context!())
         .expect("Ferrit cannot start");

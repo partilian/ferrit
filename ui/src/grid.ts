@@ -1,5 +1,6 @@
 import type { Column, Row } from './api'
 import { dialog, el } from './dom'
+import type { Changes } from './edits'
 import { type View, apply, emptyView, isActive } from './view'
 
 /** The same as in the style sheet. */
@@ -15,6 +16,8 @@ export class Grid {
   private rows: Row[] = []
   private all: Row[] = []
   private view: View = emptyView()
+  private changes: Changes = new Map()
+  private editing: { finish(keep: boolean): void; top: number; left: number } | null = null
   private left: number[] = [0]
   private widths: number[] = []
   private head = el('div', { className: 'grid-head' })
@@ -29,9 +32,16 @@ export class Grid {
     sort(column: number): void
     /** With the cell under the pointer, or without a row on the names of the columns. */
     menu(e: MouseEvent, column: number, row: Row | null): void
+    /** Somebody wants to change or see a value. */
+    open(row: Row, column: number): void
   }) {
     box.tabIndex = 0
-    box.addEventListener('scroll', () => this.later())
+    box.addEventListener('scroll', () => {
+      // Bringing the cell into view scrolls too, and says so only after the field is open
+      const { top, left } = this.editing ?? {}
+      if (top !== box.scrollTop || left !== box.scrollLeft) this.finishEdit()
+      this.later()
+    })
     new ResizeObserver(() => this.later()).observe(box)
     box.addEventListener('pointerdown', e => this.press(e))
     box.addEventListener('pointermove', e => {
@@ -40,13 +50,15 @@ export class Grid {
     })
     // Not `dblclick`: the first press draws the cells anew, and the browser counts only
     // clicks that end on the element they began on
-    box.addEventListener('mousedown', e => { if (e.button === 0 && e.detail === 2) this.openCell(this.cellAt(e)) })
+    box.addEventListener('mousedown', e => { if (e.button === 0 && e.detail === 2) { e.preventDefault(); this.open(this.cellAt(e)) } })
     box.addEventListener('contextmenu', e => this.context(e))
     box.addEventListener('keydown', e => this.key(e))
     box.addEventListener('copy', e => this.copy(e))
   }
 
-  show(columns: Column[], rows: Row[], view = emptyView(), keepPlace = false) {
+  show(columns: Column[], rows: Row[], view = emptyView(), changes: Changes = new Map(), keepPlace = false) {
+    this.finishEdit()
+    this.changes = changes
     this.columns = columns
     this.all = rows
     this.view = view
@@ -127,10 +139,12 @@ export class Grid {
       const line = el('div', { className: r % 2 ? 'row odd' : 'row', style: `top:${this.box.scrollTop + (r + 1) * HEIGHT - offset}px` })
       line.append(el('span', { className: 'grid-number', style: `width:${this.left[0]}px` }, String(r + 1)))
       for (let i = start; i < end; i++) {
-        const value = this.rows[r][i]
+        const changed = this.changes.get(this.rows[r])
+        const value = changed?.has(i) ? changed.get(i)! : this.rows[r][i]
         let name = 'cell'
         if (this.columns[i].numeric) name += ' number'
         if (value === null) name += ' null'
+        if (changed?.has(i)) name += ' changed'
         if (r >= r1 && r <= r2 && i >= c1 && i <= c2) name += ' picked'
         line.append(el('span', { className: name, style: at(i) }, value === null ? 'NULL' : value.slice(0, 300)))
       }
@@ -177,6 +191,8 @@ export class Grid {
     if (e.ctrlKey && e.key === 'a' && this.rows.length) {
       this.from = [0, 0]
       this.to = [this.rows.length - 1, this.columns.length - 1]
+    } else if (this.from && (e.key === 'F2' || e.key === 'Enter' && !e.ctrlKey)) {
+      this.open(this.to)
     } else if (this.from && e.key.startsWith('Arrow')) {
       const [r, c] = this.to
       const step = { ArrowUp: [-1, 0], ArrowDown: [1, 0], ArrowLeft: [0, -1], ArrowRight: [0, 1] }[e.key]!
@@ -209,15 +225,18 @@ export class Grid {
       if (value === null) return ''
       return !single && /[\t\n\r"]/.test(value) ? `"${value.replaceAll('"', '""')}"` : value
     }
-    const lines = this.rows.slice(r1, r2 + 1).map(row => row.slice(c1, c2 + 1).map(text).join('\t'))
+    const lines = this.selection().rows.map(row => row.map(text).join('\t'))
     e.clipboardData?.setData('text/plain', lines.join('\r\n'))
     e.preventDefault()
   }
 
-  /** The marked cells. */
+  /** The marked cells, with the values as they are on the screen. */
   selection(): { columns: Column[]; rows: Row[] } {
     const [r1, r2, c1, c2] = this.range() ?? [0, -1, 0, -1]
-    return { columns: this.columns.slice(c1, c2 + 1), rows: this.rows.slice(r1, r2 + 1).map(row => row.slice(c1, c2 + 1)) }
+    return { columns: this.columns.slice(c1, c2 + 1), rows: this.rows.slice(r1, r2 + 1).map(row => {
+      const changed = this.changes.get(row)
+      return row.slice(c1, c2 + 1).map((value, i) => changed?.has(c1 + i) ? changed.get(c1 + i)! : value)
+    }) }
   }
 
   private context(e: MouseEvent) {
@@ -241,13 +260,60 @@ export class Grid {
     this.actions.menu(e, cell[1], this.rows[cell[0]])
   }
 
-  openCurrent() { this.openCell(this.from && this.to) }
+  /** Changed values have to be drawn. */
+  redraw() { this.later() }
 
-  private openCell(cell: [number, number] | null) {
-    if (!cell) return
-    const value = this.rows[cell[0]][cell[1]]
-    dialog(this.columns[cell[1]].name, close => [
-      el('pre', { className: 'value', tabIndex: 0 }, value ?? 'NULL'),
+  private open(cell: [number, number] | null) {
+    if (cell) this.actions.open(this.rows[cell[0]], cell[1])
+  }
+
+  finishEdit(keep = true) { this.editing?.finish(keep) }
+
+  /** A field over the cell. `done` gets the text if it was changed. */
+  edit(row: Row, column: number, value: string, done: (value: string) => void) {
+    this.finishEdit()
+    const r = this.rows.indexOf(row)
+    if (r < 0) return
+    this.from = this.to = [r, column]
+    this.reveal()
+    this.draw()
+    const input = el('input', {
+      className: 'cell-input', value, spellcheck: false, autocomplete: 'off', 'aria-label': `New value of ${this.columns[column].name}`,
+      style: `left:${this.left[column]}px;width:${Math.max(this.widths[column], 120)}px;top:${this.box.scrollTop + (r + 1) * HEIGHT - this.offset}px`,
+    })
+    const finish = (keep: boolean) => {
+      if (!this.editing) return
+      this.editing = null
+      const inside = document.activeElement === input
+      const text = input.value
+      input.remove()
+      if (inside) this.box.focus({ preventScroll: true })
+      if (keep && text !== value) done(text)
+      this.later()
+    }
+    // What happens in the field is not meant for the table around it
+    for (const type of ['pointerdown', 'mousedown', 'pointermove', 'copy', 'contextmenu']) input.addEventListener(type, e => e.stopPropagation())
+    input.addEventListener('blur', () => finish(true))
+    input.addEventListener('keydown', e => {
+      e.stopPropagation()
+      const step = { Enter: [1, 0], Tab: [0, e.shiftKey ? -1 : 1] }[e.key]
+      if (e.key !== 'Escape' && !step) return
+      e.preventDefault()
+      finish(e.key !== 'Escape')
+      if (!step) return
+      this.from = this.to = [Math.min(r + step[0], this.rows.length - 1), Math.min(Math.max(column + step[1], 0), this.columns.length - 1)]
+      this.reveal()
+    })
+    this.space.append(input)
+    this.editing = { finish, top: this.box.scrollTop, left: this.box.scrollLeft }
+    input.focus({ preventScroll: true })
+    input.select()
+  }
+
+  /** Shows a value completely. */
+  showValue(name: string, value: string | null, note = '') {
+    void dialog(name, close => [
+      el('pre', { className: 'value', tabIndex: 0 }, value ?? 'NULL'), ...(note ? [el('p', { className: 'page-note' }, note)] : []),
       el('footer', {}, el('button', { type: 'button', onclick: () => close() }, 'Close')),
     ])
   }
