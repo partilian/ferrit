@@ -1,4 +1,6 @@
-# Builds the program and packs it with all licences into target\package.
+# Builds the program and packs it with all licences into target\package: a zip file, the
+# installer and latest.json, where installed copies look for updates. The installer is signed
+# with the key in the file $env:FERRIT_KEY, or .ferrit\update.key in the user's folder.
 $ErrorActionPreference = 'Stop'
 Set-Location $PSScriptRoot
 & "$PSScriptRoot\build-release.ps1"
@@ -7,6 +9,7 @@ $target = 'x86_64-pc-windows-gnu'
 $metadata = cargo metadata --locked --format-version 1 --filter-platform $target | ConvertFrom-Json
 if ($LASTEXITCODE -ne 0) { throw 'cargo metadata failed' }
 $version = ($metadata.packages | Where-Object name -eq 'ferrit').version
+if ($env:TAURI_CONFIG) { $other = ($env:TAURI_CONFIG | ConvertFrom-Json).version; if ($other) { $version = $other } }
 $name = "ferrit-$version-x86_64-windows"
 $package = Join-Path $PSScriptRoot 'target\package'
 if (Test-Path $package) { Remove-Item -Recurse -Force $package }
@@ -95,4 +98,41 @@ this program need version 3, so the program as a whole is under GPL version 3
 $zip = Join-Path $package "$name.zip"
 & "$env:SystemRoot\System32\tar.exe" -a -c -f $zip -C $package $name
 if ($LASTEXITCODE -ne 0) { throw 'packing failed' }
-Write-Output "$((Get-FileHash $zip -Algorithm SHA256).Hash.ToLower())  $name.zip"
+
+# The installer. Tauri fetches NSIS when it needs it for the first time.
+$key = if ($env:FERRIT_KEY) { $env:FERRIT_KEY } else { Join-Path $env:USERPROFILE '.ferrit\update.key' }
+if (-not (Test-Path $key)) { throw "the key $key for signing updates is missing" }
+$settings = Join-Path $package 'bundle.json'
+$from = "../target/package/$name"
+$resources = @{ "$from/LICENSE" = 'LICENSE' }
+Get-ChildItem $licenses -File | ForEach-Object { $resources["$from/licenses/$($_.Name)"] = "licenses/$($_.Name)" }
+[IO.File]::WriteAllText($settings, (@{ bundle = @{ resources = $resources } } | ConvertTo-Json -Depth 5))
+$more = if ($env:TAURI_CONFIG) {
+    [IO.File]::WriteAllText("$package\more.json", $env:TAURI_CONFIG)
+    '--config', "$package\more.json"
+}
+$bundles = Join-Path $PSScriptRoot 'target\release\bundle\nsis'
+if (Test-Path $bundles) { Remove-Item -Recurse -Force $bundles }
+$env:TAURI_SIGNING_PRIVATE_KEY = [IO.File]::ReadAllText($key)
+$env:TAURI_SIGNING_PRIVATE_KEY_PASSWORD = ''
+$ErrorActionPreference = 'Continue' # Tauri reports its progress as errors
+try { & ui\node_modules\.bin\tauri.cmd bundle --bundles nsis --config $settings @more } finally { Remove-Item Env:TAURI_SIGNING_PRIVATE_KEY* }
+$ErrorActionPreference = 'Stop'
+if ($LASTEXITCODE -ne 0) { throw 'the installer was not built' }
+$setup = "ferrit-$version-x86_64-setup.exe"
+$built = Get-Item "$bundles\*-setup.exe"
+Copy-Item $built $package\$setup
+$notes = Join-Path $PSScriptRoot 'tools\news.txt'
+$latest = [ordered]@{
+    version = $version
+    notes = [IO.File]::ReadAllText($notes).Trim() -replace "`r`n", "`n"
+    pub_date = [DateTime]::UtcNow.ToString('yyyy-MM-ddTHH:mm:ssZ')
+    platforms = @{ 'windows-x86_64' = @{
+        signature = [IO.File]::ReadAllText("$built.sig").Trim()
+        url = "https://github.com/partilian/ferrit/releases/download/v$version/$setup"
+    } }
+}
+[IO.File]::WriteAllText("$package\latest.json", ($latest | ConvertTo-Json -Depth 5))
+Remove-Item $settings, "$package\more.json" -ErrorAction SilentlyContinue
+
+foreach ($file in "$name.zip", $setup) { Write-Output "$((Get-FileHash "$package\$file" -Algorithm SHA256).Hash.ToLower())  $file" }

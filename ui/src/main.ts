@@ -13,6 +13,7 @@ import { namesAt, quoted, written } from './names'
 import { drawPlan } from './plan'
 import { type ComparePlace, comparePage } from './compare'
 import { type Page, sessionsPage } from './sessions'
+import { lookNowAndThen, offerUpdate } from './update'
 import { editSnippets } from './snippets'
 import { chooseSchemas, hidden, hide, visible } from './schemas'
 import { Tree } from './tree'
@@ -1126,6 +1127,7 @@ treeSearch.addEventListener('keydown', e => {
 })
 $('side-sessions').addEventListener('click', () => openSessions())
 $('side-compare').addEventListener('click', () => openCompare())
+$('side-update').addEventListener('click', () => void offerUpdate(mayClose))
 $('side-snippets').addEventListener('click', () => void openSnippets())
 $('side-history').addEventListener('click', () => { workSheet(); showTab('history'); $('history-text').focus() })
 $('add-row').addEventListener('click', () => void addRow())
@@ -1202,12 +1204,15 @@ addEventListener('mousedown', e => {
   if (e.clientY < box.top || e.clientX < box.left || e.clientX > box.right) void appWindow.startDragging()
 })
 
-void getCurrentWindow().onCloseRequested(async e => {
+/** Asks about everything that gets lost when Ferrit closes. */
+async function mayClose(): Promise<boolean> {
   save()
   const open = [...desks.values()].filter(d => d.sheets.some(s => s.transaction)).map(d => d.connection.name)
-  if (open.length && !await confirm('Uncommitted changes', `Not committed yet: ${open.join(', ')}. Closing Ferrit discards these changes.`, 'Discard and close')) e.preventDefault()
-  else if (!await mayLose([...desks.values()].flatMap(d => d.sheets), 'Closing Ferrit discards them.', 'Discard and close')) e.preventDefault()
-})
+  if (open.length && !await confirm('Uncommitted changes', `Not committed yet: ${open.join(', ')}. Closing Ferrit discards these changes.`, 'Discard and close')) return false
+  return mayLose([...desks.values()].flatMap(d => d.sheets), 'Closing Ferrit discards them.', 'Discard and close')
+}
+
+void getCurrentWindow().onCloseRequested(async e => { if (!await mayClose()) e.preventDefault() })
 
 async function openSnippets() {
   const selected = desk && !desk.sheet.page ? editor.text.slice(editor.selection.from, editor.selection.to) : ''
@@ -1223,3 +1228,4 @@ showTab('result')
 drawResult()
 draw()
 await reload()
+lookNowAndThen(() => settings.check_updates)

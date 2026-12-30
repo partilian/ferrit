@@ -1,0 +1,1 @@
+Ferrit has an installer and updates itself. It asks GitHub for a new version at the start and once a day, which you can switch off in the settings, and installs one only when you say so.

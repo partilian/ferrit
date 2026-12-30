@@ -34,28 +34,24 @@ do. The shop on the screens is invented.
 
 You need Windows 11, 64-bit. Rights of an administrator are not needed.
 
-**1. Download and unpack.** Take the zip file from the
+**1. Download and install.** Take the installer from the
 [release page](https://github.com/partilian/ferrit/releases/latest), or use PowerShell.
-Choose a folder that can stay.
 
 ```
-Invoke-WebRequest https://github.com/partilian/ferrit/releases/download/v0.6.1/ferrit-0.6.1-x86_64-windows.zip -OutFile ferrit.zip
-Get-FileHash ferrit.zip
-Expand-Archive ferrit.zip .
-cd ferrit-0.6.1-x86_64-windows
+Invoke-WebRequest https://github.com/partilian/ferrit/releases/download/v1.0.0/ferrit-1.0.0-x86_64-setup.exe -OutFile ferrit-setup.exe
+Get-FileHash ferrit-setup.exe
+.\ferrit-setup.exe
 ```
 
 The release page shows the SHA-256 of the file. It has to be the same as the one from
 `Get-FileHash`.
 
-**2. Start it.**
+The installer has no certificate, so Windows may warn about an unknown publisher.
 
-```
-.\ferrit.exe
-```
+**2. Start it** from the Start menu.
 
-The program is not signed, so Windows may warn about an unknown publisher.
-`WebView2Loader.dll` has to stay next to `ferrit.exe`.
+**Without installation:** the release page has a zip file too. Unpack it into a folder that can stay
+and start `ferrit.exe` there. `WebView2Loader.dll` has to stay next to it.
 
 ## Connect
 
@@ -409,16 +405,33 @@ which folder.
 
 ## Update and remove
 
-**Update:** close Ferrit, unpack the new version, and start it. Connections, tabs and history stay,
-because they are not in the folder of the program.
+**Update:** Ferrit asks GitHub for a new version when it starts and once a day. If there is one,
+"Update to …" appears at the bottom of the sidebar. Click on it to see what is new, and choose
+"Update and restart". Before that, Ferrit asks about open transactions and changes that are not saved.
+Connections, tabs and history stay. Other windows of Ferrit have to be closed first.
 
-**Remove:** first delete your connections in Ferrit, which deletes their passwords too. Then close
-it, and delete its folder and the two folders from [Where your data is](#where-your-data-is).
+![The window that offers an update, with an invented version](images/update.png)
+
+- "Check now" in the settings asks at once.
+- To switch the question off, untick "Ask GitHub for a new version at the start and once a day" in
+  the settings. The request contains nothing about you or your databases, but GitHub sees
+  your IP address, as with every page you open there.
+- Ferrit installs only files that are signed with its own key.
+- A copy from the zip file only tells you about the new version. Close Ferrit and unpack the new
+  files over the old ones.
+- Version 0.6.1 and older do not know about updates: install the new version yourself. It finds your
+  connections. The old folder can be deleted.
+
+**Remove:** open "Installed apps" in the Windows settings and uninstall Ferrit. With "Delete the
+application data" it also deletes your connections, history, tabs and saved passwords.
+For a copy from the zip file, first delete your connections in Ferrit, which deletes their passwords
+too. Then close it, and delete its folder and the two folders from
+[Where your data is](#where-your-data-is).
 
 ## Troubleshooting
 
-**The program does not start.** Check that `WebView2Loader.dll` is next to `ferrit.exe`, and that you
-have unpacked the zip file instead of starting the program inside it. Ferrit needs the
+**The program does not start.** With a copy from the zip file, check that `WebView2Loader.dll` is next to
+`ferrit.exe`, and that you have unpacked the file instead of starting the program inside it. Ferrit needs the
 [WebView2 Runtime](https://developer.microsoft.com/microsoft-edge/webview2/), which Windows 11
 has.
 
@@ -446,6 +459,5 @@ and data that you do not want to make public.
 ## What it cannot do
 
 - Run on macOS or Linux. The code is written with them in mind, but nobody has tried.
-- Install itself or update itself.
 - Connect through an SSH tunnel. Open the tunnel yourself and connect to `localhost`.
 - Measure plans of Oracle.

@@ -1,4 +1,4 @@
-import { invoke } from '@tauri-apps/api/core'
+import { Channel, invoke } from '@tauri-apps/api/core'
 
 export type Kind = 'mysql' | 'oracle' | 'postgres' | 'sqlite'
 export type Ssl = 'disable' | 'prefer' | 'require' | 'verify-full'
@@ -83,7 +83,9 @@ export interface Table { name: string; columns: [string, string][] }
 export type Format = 'csv' | 'csv-semicolon' | 'excel' | 'json'
 export interface Exported { rows: number; shortened: number }
 export interface HistoryEntry { id: number; at: number; connection: string; sql: string; ms: number; error: string | null }
-export interface Settings { theme: 'system' | 'light' | 'dark'; font_size: number; page_size: number; oracle_client: string }
+export interface Settings { theme: 'system' | 'light' | 'dark'; font_size: number; page_size: number; oracle_client: string; check_updates: boolean }
+export interface News { version: string; notes: string }
+export interface About { version: string; installed: boolean }
 export type Opened = { result: 'needs-password' } | { result: 'session'; session: number; server: string }
 
 export const api = {
@@ -121,6 +123,11 @@ export const api = {
   saveRows: (tab: number, changes: { sql: string; read: string | null }[]) => invoke<{ rows: (Row | null)[]; in_transaction: boolean }>('save_rows', { tab, changes }),
   history: (search: string, connection: string) => invoke<HistoryEntry[]>('history', { search, connection }),
   clearHistory: () => invoke<void>('clear_history'),
+  about: () => invoke<About>('about'),
+  checkUpdate: () => invoke<News | null>('check_update'),
+  downloadUpdate: (progress: (percent: number) => void) => invoke<void>('download_update', { progress: new Channel(progress) }),
+  installUpdate: () => invoke<void>('install_update'),
+  openReleasePage: () => invoke<void>('open_release_page'),
   settings: () => invoke<Settings>('settings'),
   saveSettings: (settings: Settings) => invoke<void>('save_settings', { settings }),
 }

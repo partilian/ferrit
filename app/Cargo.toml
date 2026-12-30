@@ -3,16 +3,22 @@ name = "ferrit"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
-description = "A fast database IDE for Oracle, PostgreSQL and SQLite"
+description = "A fast database IDE"
 
 [dependencies]
 anyhow.workspace = true
 ferrit-core.workspace = true
-tauri = "2"
+serde.workspace = true
+serde_json.workspace = true
+tauri = { version = "2", features = [] }
 tauri-plugin-dialog = "2"
+tauri-plugin-updater = { version = "2", default-features = false, features = ["native-tls"] }
+
+[target.'cfg(windows)'.dependencies]
+windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_System_Diagnostics_ToolHelp", "Win32_System_Threading"] }
 
 [build-dependencies]
-tauri-build = "2"
+tauri-build = { version = "2", features = [] }
 
 [features]
 # Set by the Tauri command line for finished programs

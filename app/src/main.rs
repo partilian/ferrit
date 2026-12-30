@@ -4,6 +4,8 @@ use ferrit_core::{
     Activity, Answer, Column, Connection, EditTarget, Exported, Format, HistoryEntry, Kind, Object, ObjectKind, Opened, Origin, Plan, Routine, Row, RowChange, SavedRows, Settings, Snippet, Statement, Table,
     TableColumn, Workbench,
 };
+mod update;
+
 use std::{path::PathBuf, sync::Arc};
 use tauri::{Manager, State};
 
@@ -229,20 +231,37 @@ fn speak_english() {
     }
 }
 
+/// For the uninstaller, when it deletes the connections too. Returns the exit code.
+fn forget_passwords(identifier: &str) -> i32 {
+    let folder = update::data_folder().or_else(|| Some(PathBuf::from(std::env::var_os("APPDATA")?).join(identifier)));
+    match folder {
+        // Nothing was ever saved
+        Some(folder) if !folder.join("ferrit.db").exists() => 0,
+        Some(folder) => Workbench::new(&folder).and_then(|bench| bench.forget_passwords()).is_err() as i32,
+        None => 1,
+    }
+}
+
 fn main() {
     speak_english();
     // The texts of the tabs are kept by WebView2. They belong to the connections, so
     // another data folder needs its own.
-    if let Some(folder) = std::env::var_os("FERRIT_DATA") {
+    if let Some(folder) = update::data_folder() {
         // SAFETY: no other thread is running yet
-        unsafe { std::env::set_var("WEBVIEW2_USER_DATA_FOLDER", PathBuf::from(folder).join("webview")) };
+        unsafe { std::env::set_var("WEBVIEW2_USER_DATA_FOLDER", folder.join("webview")) };
+    }
+    let context: tauri::Context = tauri::generate_context!();
+    if std::env::args().any(|arg| arg == "--forget-passwords") {
+        std::process::exit(forget_passwords(&context.config().identifier));
     }
     tauri::Builder::default()
         .plugin(tauri_plugin_dialog::init())
+        .plugin(tauri_plugin_updater::Builder::new().build())
+        .manage(update::Found::default())
         .setup(|app| {
             // Another folder is handy for tests and for a portable copy
-            let folder = match std::env::var_os("FERRIT_DATA") {
-                Some(folder) => folder.into(),
+            let folder = match update::data_folder() {
+                Some(folder) => folder,
                 None => app.path().app_data_dir()?,
             };
             app.manage(Arc::new(Workbench::new(&folder)?));
@@ -250,8 +269,9 @@ fn main() {
         })
         .invoke_handler(tauri::generate_handler![
             split, connections, save_connection, delete_connection, test_connection, open, close, open_tab, close_tab,
-            run, more, cancel, in_transaction, catalog, export, commit, rollback, schemas, use_schema, objects, table_columns, ddl, routines, edit_target, save_rows, plan, activity, stop_session, snippets, save_snippet, delete_snippet, history, clear_history, settings, save_settings
+            run, more, cancel, in_transaction, catalog, export, commit, rollback, schemas, use_schema, objects, table_columns, ddl, routines, edit_target, save_rows, plan, activity, stop_session, snippets, save_snippet, delete_snippet, history, clear_history, settings, save_settings,
+            update::about, update::check_update, update::download_update, update::install_update, update::open_release_page
         ])
-        .run(tauri::generate_context!())
+        .run(context)
         .expect("Ferrit cannot start");
 }

@@ -98,6 +98,14 @@ impl Workbench {
         Ok(id)
     }
 
+    pub fn forget_passwords(&self) -> Result<()> {
+        let store = lock(&self.store);
+        for connection in store.connections()? {
+            secret::forget(&store.secret(connection.id)?)?;
+        }
+        Ok(())
+    }
+
     pub fn delete_connection(&self, id: i64) -> Result<()> {
         let store = lock(&self.store);
         secret::forget(&store.secret(id)?)?;

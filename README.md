@@ -11,20 +11,40 @@ wait for each other, and the [user guide](https://partilian.github.io/ferrit/gui
 
 The shop in the picture is invented.
 
-This is an early version for Windows. It is tested with PostgreSQL 19, MySQL 8.4,
+Ferrit is made for Windows 11. It is tested with PostgreSQL 19, MySQL 8.4,
 MariaDB 11.8 and SQLite. **The driver for Oracle has not been tried on a real server yet.**
 
 ## Start
 
-1. Download the zip file from the
-   [release page](https://github.com/partilian/ferrit/releases/latest) and unpack it into a
-   folder that can stay.
-2. Start `ferrit.exe`. `WebView2Loader.dll` has to stay next to it.
+1. Download the installer, `ferrit-<version>-x86_64-setup.exe`, from the
+   [release page](https://github.com/partilian/ferrit/releases/latest) and start it. It needs
+   no rights of an administrator.
+2. Start Ferrit from the Start menu.
 3. Click on the plus sign above the connections and enter your database.
 
 Ferrit needs the WebView2 Runtime, which Windows 11 has. The program is not signed, so
 Windows may warn about an unknown publisher. The release page shows the SHA-256 of the file;
 compare it with `Get-FileHash <file>`. You can also [build](#build) the program yourself.
+
+There is a zip file too, for a copy without installation. Unpack it into a folder that can stay
+and start `ferrit.exe`; `WebView2Loader.dll` has to stay next to it.
+
+## Updates
+
+Ferrit asks GitHub for a new version when it starts and once a day. If there is one, "Update to …"
+appears at the bottom of the sidebar. Nothing is downloaded or changed until you click on it and
+choose "Update and restart". Ferrit accepts only files that are signed with its own key. A copy from
+the zip file tells you about the new version, and you replace it yourself.
+
+The question goes to `github.com` and contains nothing about you or your databases, but like every
+request it shows your IP address. Switch it off in the settings under "Updates".
+
+## Remove
+
+Use "Installed apps" in the Windows settings. With "Delete the application data" the uninstaller
+also deletes connections, history, tabs and the saved passwords. A copy from the zip file: delete
+its connections first, which deletes their passwords, then its folder,
+`%APPDATA%\io.github.partilian.ferrit` and `%LOCALAPPDATA%\io.github.partilian.ferrit`.
 
 ## What it does
 
@@ -227,7 +247,14 @@ You need Rust, Node.js and a C compiler, for example MinGW-w64 from
 The program is then `target\release\ferrit.exe`. With the GNU toolchain it needs
 `WebView2Loader.dll` from the same folder next to it.
 
-`.\package.ps1` packs the program with the licenses of all libraries into `target\package`.
+`.\package.ps1` packs the program with the licenses of all libraries into `target\package`: the zip
+file, the installer, and `latest.json`, where installed copies look for updates. Tauri downloads
+NSIS for the installer. The script signs it with the key in `%USERPROFILE%\.ferrit\update.key`, or in the
+file that `$env:FERRIT_KEY` names. For a copy of your own, make a key with
+`ui\node_modules\.bin\tauri signer generate` and put its public half and your address into
+`app\tauri.conf.json`. `tools\news.txt` is what the update window shows.
+
+`ferrit.exe --data=<folder>` keeps everything but the passwords in another folder.
 
 Tests: `cargo test` and `npm --prefix ui test`. The tests of the PostgreSQL driver need a server they may write
 to and are skipped without it:

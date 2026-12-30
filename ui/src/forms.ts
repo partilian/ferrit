@@ -2,6 +2,7 @@ import { open as chooseFile, save } from '@tauri-apps/plugin-dialog'
 import { api, type Connection, type Kind, type Format, type Settings, type Ssl, type Statement } from './api'
 import { dialog, el } from './dom'
 import type { Step } from './edits'
+import { look } from './update'
 
 export const COLORS: [string, string][] = [
   ['gray', 'Gray'], ['green', 'Green'], ['blue', 'Blue'], ['violet', 'Violet'], ['yellow', 'Yellow'], ['red', 'Red'],
@@ -130,11 +131,21 @@ export function editSettings(old: Settings): Promise<Settings | undefined> {
       const folder = await chooseFile({ title: 'Choose the Oracle Instant Client folder', directory: true })
       if (typeof folder === 'string') client.value = folder
     } }, 'Choose folder')
+    const updates = el('input', { type: 'checkbox', checked: old.check_updates })
+    const version = el('span', { role: 'status' })
+    void api.about().then(about => { version.textContent = `This is Ferrit ${about.version}.` })
+    const check = el('button', { type: 'button', onclick: async () => {
+      check.disabled = true
+      version.textContent = 'Asking GitHub…'
+      try { const news = await look(); version.textContent = news ? `Ferrit ${news.version} is there. "Update" is at the bottom of the sidebar.` : 'You have the latest version.' }
+      catch (error) { version.textContent = `Cannot find out: ${error}` }
+      check.disabled = false
+    } }, 'Check now')
     const message = el('p', { className: 'message', role: 'status', 'data-state': 'bad' })
     const submit = async (e: Event) => {
       e.preventDefault()
       const settings: Settings = {
-        theme: theme.value as Settings['theme'], font_size: Number(font.value), page_size: Number(page.value), oracle_client: client.value.trim(),
+        theme: theme.value as Settings['theme'], font_size: Number(font.value), page_size: Number(page.value), oracle_client: client.value.trim(), check_updates: updates.checked,
       }
       try { await api.saveSettings(settings); close(settings) } catch (error) { message.textContent = String(error) }
     }
@@ -142,7 +153,9 @@ export function editSettings(old: Settings): Promise<Settings | undefined> {
     clientField.append(browse, el('small', {}, 'Leave it empty if the client is in PATH. A change needs a restart of Ferrit once Oracle was used.'))
     return [el('form', { onsubmit: submit },
       field('Theme', theme), field('Font size in the editor', font),
-      field('Rows to load at a time', page, 'More rows follow when you scroll down.'), clientField, message,
+      field('Rows to load at a time', page, 'More rows follow when you scroll down.'), clientField,
+      el('div', { className: 'field' }, el('span', {}, 'Updates'),
+        el('label', { className: 'check' }, updates, 'Ask GitHub for a new version at the start and once a day'), el('div', { className: 'version' }, version, check)), message,
       el('footer', {}, el('button', { type: 'button', onclick: () => close() }, 'Close'), el('button', { className: 'main' }, 'Save')))]
   })
 }

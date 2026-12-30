@@ -62,11 +62,13 @@ pub struct Settings {
     pub page_size: u32,
     /// Folder of Oracle Instant Client; empty to search in PATH.
     pub oracle_client: String,
+    /// Asks GitHub for a newer version at the start and once a day.
+    pub check_updates: bool,
 }
 
 impl Default for Settings {
     fn default() -> Self {
-        Self { theme: "system".into(), font_size: 14, page_size: 500, oracle_client: String::new() }
+        Self { theme: "system".into(), font_size: 14, page_size: 500, oracle_client: String::new(), check_updates: true }
     }
 }
 

@@ -65,6 +65,12 @@ main { flex: 1; display: flex; min-height: 0 }
 #side-tools button { display: flex; align-items: center; gap: 9px; padding: 0 10px; border-radius: 9px; background: none }
 #side-tools button:hover:enabled { background: var(--hover) }
 #side-tools .icon { color: var(--accent) }
+#side-tools #side-update { background: var(--main); color: var(--on-main) }
+#side-tools #side-update:hover { filter: brightness(1.1) }
+#side-update .icon { color: inherit }
+#side-tools #side-update[hidden] { display: none }
+.version { display: flex; align-items: center; gap: 12px; justify-content: space-between; min-height: 32px }
+.value.notes { max-height: 240px; margin: 10px 0; font: inherit }
 @media (max-height: 640px) {
   #side-tools { flex-direction: row; justify-content: space-around }
   #side-tools button { width: 40px; gap: 0; padding: 0 11px; font-size: 0 }

@@ -4,7 +4,8 @@
   "type": "module",
   "scripts": {
     "dev": "vite",
-    "build": "tsc && vite build", "test": "node --test src/names.test.ts src/calls.test.ts src/plan.test.ts src/view.test.ts src/diff.test.ts src/edits.test.ts"
+    "build": "tsc && vite build",
+    "test": "node --test src/names.test.ts src/calls.test.ts src/plan.test.ts src/view.test.ts src/diff.test.ts src/edits.test.ts"
   },
   "dependencies": {
     "@codemirror/autocomplete": "^6.20.4",
@@ -20,6 +21,7 @@
     "sql-formatter": "^15.10.1"
   },
   "devDependencies": {
+    "@tauri-apps/cli": "^2.13.1",
     "typescript": "^7.1.2",
     "vite": "^8.4.6"
   }
