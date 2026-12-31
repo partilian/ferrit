@@ -85,3 +85,29 @@ test('deleted rows', () => {
   remove(edits, [a, b])
   assert.equal(count(edits).all, 0)
 })
+
+test('Oracle writes dates and long texts in its own way', () => {
+  const plain = { schema: 'HR', table: 'T', columns: ['ID', 'NOTE', 'TOTAL'].map(name => table(name, { primary_key: name === 'ID' })) }
+  const update = (type: string, old: string | null, next: string | null, numeric = false) => {
+    const row: Row = ['7', 'a', old]
+    const [step] = steps(plain, [columns[0], columns[1], { ...columns[2], type, numeric }], changed(new Map([[row, new Map([[2, next]])]])), 'oracle')
+    return step.sql.replace('UPDATE HR.T SET TOTAL = ', '').replace(' WHERE ID = 7', '')
+  }
+  assert.equal(update('NUMBER', '1.5', '2', true), '2 AND TOTAL = 1.5')
+  assert.equal(update('DATE', '2026-12-30 10:11:12', '2027-01-02'), "TO_DATE('2027-01-02', 'YYYY-MM-DD HH24:MI:SS') AND TOTAL = TO_DATE('2026-12-30 10:11:12', 'YYYY-MM-DD HH24:MI:SS')")
+  assert.equal(update('TIMESTAMP(3)', null, '2027-01-02 03:04:05.6'), "TO_TIMESTAMP('2027-01-02 03:04:05.6', 'YYYY-MM-DD HH24:MI:SS.FF') AND TOTAL IS NULL")
+  assert.match(update('TIMESTAMP WITH LOCAL TIME ZONE', null, 'x'), /^TO_TIMESTAMP_TZ\('x', '.*FF TZH:TZM'\)/)
+  assert.equal(update('VARCHAR2(9)', 'a\\b', "it's"), "'it''s' AND TOTAL = 'a\\b'")
+  assert.equal(update('NVARCHAR2(9)', 'a', 'ω'), "N'ω' AND TOTAL = 'a'")
+  assert.equal(update('CLOB', 'a', "x'".repeat(501)), `TO_CLOB('${"x''".repeat(500)}') || TO_CLOB('x''') AND DBMS_LOB.COMPARE(TOTAL, TO_CLOB('a')) = 0`)
+  assert.equal(update('LONG', 'a', 'b'), "'b'")
+  const why = (type: string, value: string) => obstacle(plain, columns.map(c => ({ ...c, type })), ['7', value, '1'], 1, 'oracle')
+  assert.equal(why('BINARY_DOUBLE', '1'), null)
+  assert.equal(why('VARCHAR2(9)', '0xFF'), null)
+  assert.match(why('RAW(2)', '0xFF')!, /Binary/)
+  assert.match(why('HR.POINT', '?')!, /type HR.POINT/)
+  const edits = emptyEdits()
+  edits.added.push([null, null, null])
+  const [insert] = steps(plain, columns, edits, 'oracle')
+  assert.deepEqual([insert.sql, insert.read], ['INSERT INTO HR.T (ID) VALUES (DEFAULT)', 'SELECT ID, NOTE, TOTAL FROM HR.T WHERE ROWID = :row_id'])
+})

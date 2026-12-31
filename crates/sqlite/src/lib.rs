@@ -110,7 +110,7 @@ impl Open {
         }
         let changes = matches!(first.as_str(), "insert" | "update" | "delete" | "replace" | "with");
         let affected = (changes && !statement.readonly()).then(|| self.db.changes());
-        Ok(Done { affected, output: Vec::new() })
+        Ok(Done { affected, ..Done::default() })
     }
 }
 

@@ -1,7 +1,7 @@
 //! Changes of single rows that somebody has typed into the table.
 
 use anyhow::{Context, Result, anyhow, ensure};
-use ferrit_driver::{Collect, Row, Session};
+use ferrit_driver::{Collect, Done, Row, Session};
 use serde::{Deserialize, Serialize};
 
 #[derive(Clone, Debug, Deserialize)]
@@ -9,7 +9,8 @@ pub struct RowChange {
     /// An UPDATE or DELETE that finds its row by the primary key, or an INSERT of one row.
     pub sql: String,
     /// A SELECT of the same row afterwards: triggers and types may change a value. An
-    /// INSERT may return the row by itself.
+    /// INSERT may return the row by itself. `:row_id` stands for the ROWID that Oracle has
+    /// given to a new row.
     pub read: Option<String>,
 }
 
@@ -20,16 +21,22 @@ pub struct SavedRows {
     pub in_transaction: bool,
 }
 
-fn run(session: &mut dyn Session, sql: &str) -> Result<(Option<u64>, Vec<Row>)> {
+fn run_full(session: &mut dyn Session, sql: &str) -> Result<(Done, Vec<Row>)> {
     let mut sink = Collect::default();
     let done = session.run(sql, &mut sink)?;
-    Ok((done.affected, sink.rows))
+    Ok((done, sink.rows))
+}
+
+fn run(session: &mut dyn Session, sql: &str) -> Result<(Option<u64>, Vec<Row>)> {
+    run_full(session, sql).map(|(done, rows)| (done.affected, rows))
 }
 
 fn change(session: &mut dyn Session, changes: &[RowChange]) -> Result<Vec<Option<Row>>> {
     let mut rows = Vec::new();
+    // What reads each row, if it was not returned
+    let mut reads: Vec<Option<String>> = Vec::new();
     for change in changes {
-        let (affected, returned) = run(session, &change.sql).map_err(|error| anyhow!("nothing was saved: {error:#}\n\n{}", change.sql))?;
+        let (Done { affected, row_id, .. }, returned) = run_full(session, &change.sql).map_err(|error| anyhow!("nothing was saved: {error:#}\n\n{}", change.sql))?;
         ensure!(
             affected == Some(1),
             "nothing was saved: a statement changed {} rows instead of one. Somebody else may have changed or deleted the row, \
@@ -39,14 +46,20 @@ fn change(session: &mut dyn Session, changes: &[RowChange]) -> Result<Vec<Option
         );
         // The number that MySQL has given to a new row is known only until the next one
         let new = change.sql.trim_start().get(..6).is_some_and(|word| word.eq_ignore_ascii_case("insert"));
-        rows.push(match &change.read {
+        let read = match (change.read.as_deref().and_then(|read| read.strip_suffix(":row_id")), row_id) {
+            (Some(start), Some(id)) => Some(format!("{start}'{id}'")),
+            (Some(_), None) => None,
+            (None, _) => change.read.clone(),
+        };
+        rows.push(match &read {
             Some(read) if new => run(session, read)?.1.into_iter().next(),
             _ => returned.into_iter().next(),
         });
+        reads.push(read);
     }
     // Old rows only now, because a trigger of one change may touch the row of another
-    for (change, row) in changes.iter().zip(&mut rows) {
-        if let (None, Some(read)) = (&row, &change.read) {
+    for (read, row) in reads.iter().zip(&mut rows) {
+        if let (None, Some(read)) = (&row, read) {
             *row = run(session, read)?.1.into_iter().next();
         }
     }
@@ -56,11 +69,11 @@ fn change(session: &mut dyn Session, changes: &[RowChange]) -> Result<Vec<Option
 /// Everything or nothing. A transaction that was open before goes on in either case.
 pub fn save(session: &mut dyn Session, changes: &[RowChange], autocommit: bool) -> Result<SavedRows> {
     let was_open = session.in_transaction();
-    run(session, if was_open { "SAVEPOINT ferrit_rows" } else { "BEGIN" })?;
+    if was_open { run(session, "SAVEPOINT ferrit_rows").map(|_| ()) } else { session.begin() }?;
     let mut result = change(session, changes);
     if result.is_ok() {
         let end = if was_open {
-            run(session, "RELEASE SAVEPOINT ferrit_rows").map(|_| ())
+            session.release("ferrit_rows")
         } else if autocommit {
             // Constraints that are checked only now may still refuse
             session.commit().context("nothing was saved")

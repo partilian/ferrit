@@ -1,1 +1,1 @@
-Ferrit has been tested with a real Oracle database, version 23.26. A wrong address of an Oracle server is now noticed within seconds, the code of system packages is shown in full, and the sequences that Oracle makes for identity columns are hidden.
+Rows of Oracle can now be changed, added and deleted in the table, and Ferrit shows the SQL before it saves. Tables with JSON columns open in Oracle, which they did not before.

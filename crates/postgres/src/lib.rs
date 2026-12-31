@@ -305,7 +305,7 @@ impl Session for Open {
             }
         }
         let counts = has(&changes) && !reads && matches!(first, "insert" | "update" | "delete" | "merge" | "with");
-        Ok(Done { affected: counts.then_some(affected), output: Vec::new() })
+        Ok(Done { affected: counts.then_some(affected), ..Done::default() })
     }
 
     fn canceller(&self) -> Arc<dyn Fn() -> Result<()> + Send + Sync> {

@@ -73,7 +73,28 @@ export function text(value: string, kind: Kind): string {
 }
 
 const literal = (value: string | null, column: Column, kind: Kind) =>
-  value === null ? 'NULL' : column.numeric && NUMBER.test(value) ? value : text(value, kind)
+  value === null ? 'NULL' : column.numeric && NUMBER.test(value) ? value : kind === 'oracle' ? oracle(value, column) : text(value, kind)
+
+const bytes = (value: string) => new TextEncoder().encode(value).length
+
+/** Oracle would read dates as the settings of the session say, and takes at most 4000 bytes in one text. */
+function oracle(value: string, { type }: Column): string {
+  const quoted = text(value, 'oracle')
+  const time = /^TIMESTAMP.*TIME ZONE/.test(type) ? ['TIMESTAMP_TZ', '.FF TZH:TZM'] : /^TIMESTAMP/.test(type) ? ['TIMESTAMP', '.FF'] : type === 'DATE' ? ['DATE', ''] : null
+  if (time) return `TO_${time[0]}(${quoted}, 'YYYY-MM-DD HH24:MI:SS${time[1]}')`
+  if (/^INTERVAL DAY/.test(type)) return `TO_DSINTERVAL(${quoted})`
+  if (/^INTERVAL YEAR/.test(type)) return `TO_YMINTERVAL(${quoted})`
+  const national = /^N(CLOB|CHAR|VARCHAR)/.test(type) && /[^\x00-\x7f]/.test(value) ? 'N' : ''
+  if (!/CLOB$/.test(type) && bytes(value) <= 4000) return national + quoted
+  if (!value) return 'EMPTY_CLOB()'
+  // No character is longer than four bytes
+  const signs = [...value]
+  const pieces = Array.from({ length: Math.ceil(signs.length / 1000) }, (_, i) => signs.slice(i * 1000, i * 1000 + 1000).join(''))
+  return pieces.map(piece => `TO_${national}CLOB(${national}${text(piece, 'oracle')})`).join(' || ')
+}
+
+/** Types of Oracle that can be written as a text. */
+const ORACLE = /^(N?VARCHAR2|N?CHAR|N?CLOB|LONG$|NUMBER|FLOAT|BINARY_FLOAT|BINARY_DOUBLE|DATE|TIMESTAMP|INTERVAL|U?ROWID|BOOLEAN|JSON)/
 
 /** Types of PostgreSQL that cannot be compared. */
 const NO_EQUALITY = /^(json|xml|point|polygon|path|line|lseg|box|circle|_json|_xml|_point)$/
@@ -91,6 +112,13 @@ function still(name: string, value: string | null, column: Column, kind: Kind): 
     if (column.type === 'json') return `CAST(${name} AS CHAR) = ${text(value, kind)}`
     return `${name} = ${literal(value, column, kind)}`
   }
+  if (kind === 'oracle') {
+    if (column.type === 'LONG') return null
+    if (column.type === 'JSON') return `DBMS_LOB.COMPARE(JSON_SERIALIZE(${name} RETURNING CLOB), ${literal(value, { ...column, type: 'CLOB' }, kind)}) = 0`
+    if (/CLOB$/.test(column.type)) return `DBMS_LOB.COMPARE(${name}, ${literal(value, column, kind)}) = 0`
+    if (/CHAR/.test(column.type) && bytes(value) > 4000) return `DBMS_LOB.COMPARE(TO_CLOB(${name}), ${literal(value, column, kind)}) = 0`
+    return `${name} = ${literal(value, column, kind)}`
+  }
   return column.numeric && NUMBER.test(value) ? `${name} = ${value}` : `CAST(${name} AS TEXT) = ${text(value, kind)}`
 }
 
@@ -100,7 +128,10 @@ export function obstacle(target: EditTarget, columns: Column[], row: Row, index:
   if (!column) return `${columns[index].name} is computed by the query.`
   if (column.computed) return `${column.name} is computed by the database.`
   if (target.columns.filter(c => c?.name === column.name).length > 1) return `${column.name} is in the result more than once.`
-  if (kind !== 'postgres' && (/blob|binary|bit|geometry/i.test(`${column.type} ${columns[index].type}`) || /^0x[0-9A-F]*( |…|$)/.test(row[index] ?? ''))) return 'Binary values cannot be changed here.'
+  if (kind === 'oracle') {
+    if (/^(BLOB|BFILE|RAW|LONG RAW)/.test(columns[index].type)) return 'Binary values cannot be changed here.'
+    if (!ORACLE.test(columns[index].type)) return `Values of the type ${columns[index].type} cannot be changed here.`
+  } else if (kind !== 'postgres' && (/blob|binary|bit|geometry/i.test(`${column.type} ${columns[index].type}`) || /^0x[0-9A-F]*( |…|$)/.test(row[index] ?? ''))) return 'Binary values cannot be changed here.'
   return isNew ? null : lost(target, row)
 }
 
@@ -139,8 +170,10 @@ export function steps(target: EditTarget, columns: Column[], { changes, added, r
   const insertions = added.map((row): Step => {
     const cells = [...changes.get(row) ?? []].sort(([a], [b]) => a - b)
     const values = cells.length ? `(${cells.map(([i]) => name(i)).join(', ')}) VALUES (${cells.map(([i, value]) => literal(value, columns[i], kind)).join(', ')})`
-      : kind === 'mysql' ? '() VALUES ()' : 'DEFAULT VALUES'
+      : kind === 'mysql' ? '() VALUES ()' : kind === 'oracle' ? `(${name(known.find(i => !target.columns[i]!.computed)!)}) VALUES (DEFAULT)` : 'DEFAULT VALUES'
     const insert = `INSERT INTO ${table} ${values}`
+    // Oracle tells the ROWID of the new row, which the program puts in
+    if (kind === 'oracle') return { kind: 'insert', row, columns: known, sql: insert, read: `SELECT ${all} FROM ${table} WHERE ROWID = :row_id` }
     if (kind !== 'mysql') return { kind: 'insert', row, columns: known, sql: `${insert} RETURNING ${all}`, read: null }
     // MySQL returns nothing, but remembers the number it has given
     const open = keys.filter(i => (changes.get(row)?.get(i) ?? null) === null)

@@ -6,6 +6,8 @@ use ferrit_driver::{
     Target, hex,
     plan::{Node, Plan, tree},
     script::words,
+    select::Selection,
+    single_table,
     tables,
 };
 use oracle::{Connection, InitParams, SqlValue, sql_type::ToSql, oci_attr::TransactionInProgress, sql_type::OracleType};
@@ -63,13 +65,19 @@ impl Driver for Oracle {
             )?;
         }
         reach(target)?;
-        let mut db = Connection::connect(&target.user, password, address(target))?;
-        // A commit after each statement would also end the read-only transaction
-        db.set_autocommit(target.autocommit && !target.read_only);
+        let db = Connection::connect(&target.user, password, address(target))?;
         // Without a limit; the texts are read after every block
         db.execute("BEGIN dbms_output.enable(NULL); END;", &[])?;
         let (version, _) = db.server_version()?;
-        Ok(Box::new(Open { db: Arc::new(db), version: version.to_string(), read_only: target.read_only }))
+        Ok(Box::new(Open {
+            db: Arc::new(db),
+            version: version.to_string(),
+            read_only: target.read_only,
+            // A commit after each statement would also end the read-only transaction
+            autocommit: target.autocommit && !target.read_only,
+            manual: false,
+            schema: None,
+        }))
     }
 }
 
@@ -77,6 +85,11 @@ struct Open {
     db: Arc<Connection>,
     version: String,
     read_only: bool,
+    autocommit: bool,
+    /// Several statements belong together, so none is committed by itself.
+    manual: bool,
+    /// The current schema, as long as nothing may have changed it.
+    schema: Option<String>,
 }
 
 fn text(value: &SqlValue) -> Result<Option<String>> {
@@ -100,38 +113,124 @@ fn is_numeric(kind: &OracleType) -> bool {
 }
 
 impl Open {
-    fn execute(&self, sql: &str, sink: &mut dyn Sink) -> Result<Done> {
+    fn current_schema(&mut self) -> Result<String> {
+        if let Some(schema) = &self.schema {
+            return Ok(schema.clone());
+        }
+        let schema: String = self.db.query_row_as("SELECT sys_context('USERENV', 'CURRENT_SCHEMA') FROM dual", &[])?;
+        self.schema = Some(schema.clone());
+        Ok(schema)
+    }
+
+    /// Oracle does not tell where the values of a query come from, its text does if it is simple.
+    fn origins(&mut self, sql: &str, columns: &mut [Column]) -> Result<()> {
+        let Some(selection) = Selection::read(sql) else { return Ok(()) };
+        let names: Vec<&str> = columns.iter().map(|c| c.name.as_str()).collect();
+        let found = selection.columns(&names);
+        let schema = match &selection.schema {
+            Some(schema) => schema.clone(),
+            None => self.current_schema()?,
+        };
+        for (column, name) in columns.iter_mut().zip(found) {
+            column.origin = name.map(|column| Origin { schema: schema.clone(), table: selection.table.clone(), column });
+        }
+        Ok(())
+    }
+
+    /// Asks for JSON and vectors as texts, because the library cannot read these types.
+    /// Returns the query that does so, and the real types of its columns.
+    fn as_texts(&self, sql: &str) -> Result<(String, Vec<Option<&'static str>>)> {
+        let block = "DECLARE
+                c INTEGER := dbms_sql.open_cursor;
+                n INTEGER;
+                d dbms_sql.desc_tab3;
+                found CLOB;
+            BEGIN
+                dbms_sql.parse(c, :1, dbms_sql.native);
+                dbms_sql.describe_columns3(c, n, d);
+                FOR i IN 1..n LOOP found := found || d(i).col_type || ' ' || d(i).col_name || chr(10); END LOOP;
+                dbms_sql.close_cursor(c);
+                :2 := found;
+            END;";
+        let mut statement = self.db.statement(block).build()?;
+        statement.execute(&[&sql, &OracleType::CLOB])?;
+        let found: String = statement.bind_value(2)?;
+        let mut columns = Vec::new();
+        let mut types = Vec::new();
+        for line in found.lines() {
+            let (number, name) = line.split_once(' ').context("the columns of the query are not known")?;
+            let name = ferrit_driver::quote(name);
+            let (column, kind) = match number {
+                "119" => (format!("JSON_SERIALIZE({name} RETURNING CLOB) AS {name}"), Some("JSON")),
+                "127" => (format!("VECTOR_SERIALIZE({name} RETURNING CLOB) AS {name}"), Some("VECTOR")),
+                _ => (name, None),
+            };
+            columns.push(column);
+            types.push(kind);
+        }
+        // The line break ends a comment at the end of the query
+        Ok((format!("SELECT {} FROM ({sql}\n)", columns.join(", ")), types))
+    }
+
+    fn query(&mut self, sql: &str, sink: &mut dyn Sink) -> Result<Done> {
+        const UNREADABLE: &str = "unsupported Oracle type";
         let size = sink.page_size();
         let array = size.clamp(1, 1000) as u32;
-        let mut statement = self.db.statement(sql).fetch_array_size(array).prefetch_rows(array).build()?;
-        if statement.is_query() {
-            let rows = statement.query(&[])?;
-            let columns = rows.column_info().iter().map(|column| Column {
-                name: column.name().to_string(),
-                type_name: column.oracle_type().to_string(),
-                numeric: is_numeric(column.oracle_type()),
-                origin: None,
-            });
-            sink.columns(columns.collect());
-            let mut page: Vec<Row> = Vec::new();
-            for row in rows {
-                page.push(row?.sql_values().iter().map(text).collect::<Result<_>>()?);
-                if page.len() == size && sink.page(std::mem::take(&mut page)) == Flow::Stop {
-                    return Ok(Done::default());
-                }
+        let db = self.db.clone();
+        let mut types = Vec::new();
+        let mut statement = db.statement(sql).fetch_array_size(array).prefetch_rows(array).build()?;
+        let rows = match statement.query(&[]) {
+            Err(error) if error.to_string().contains(UNREADABLE) => {
+                let hint = "Ferrit cannot read this type here. Try JSON_SERIALIZE(column) or VECTOR_SERIALIZE(column) in the query";
+                let text;
+                (text, types) = self.as_texts(sql).with_context(|| format!("{error}. {hint}"))?;
+                statement = db.statement(&text).fetch_array_size(array).prefetch_rows(array).build()?;
+                statement.query(&[]).with_context(|| format!("{error}. {hint}"))?
             }
-            sink.page(page);
-            return Ok(Done::default());
+            result => result?,
+        };
+        let columns = rows.column_info().iter().enumerate().map(|(i, column)| Column {
+            name: column.name().to_string(),
+            type_name: types.get(i).copied().flatten().map_or_else(|| column.oracle_type().to_string(), String::from),
+            numeric: is_numeric(column.oracle_type()),
+            origin: None,
+        });
+        let mut columns: Vec<Column> = columns.collect();
+        self.origins(sql, &mut columns)?;
+        sink.columns(columns);
+        let mut page: Vec<Row> = Vec::new();
+        for row in rows {
+            page.push(row?.sql_values().iter().map(text).collect::<Result<_>>()?);
+            if page.len() == size && sink.page(std::mem::take(&mut page)) == Flow::Stop {
+                return Ok(Done::default());
+            }
+        }
+        sink.page(page);
+        Ok(Done::default())
+    }
+
+    fn execute(&mut self, sql: &str, sink: &mut dyn Sink) -> Result<Done> {
+        let db = self.db.clone();
+        let mut statement = db.statement(sql).build()?;
+        if statement.is_query() {
+            return self.query(sql, sink);
         }
         statement.execute(&[])?;
+        if !statement.is_dml() {
+            self.schema = None;
+        }
         if let Some(warning) = self.db.last_warning() {
             bail!("the object was created, but it does not compile: {}", self.reasons(sql).unwrap_or_else(|| warning.to_string()));
         }
         // CALL runs PL/SQL as well
         let block = statement.is_plsql() || words(sql, Kind::Oracle).first().is_some_and(|w| w == "call");
         let affected = if statement.is_dml() { Some(statement.row_count()?) } else { None };
+        let row_id = if statement.statement_type() == oracle::StatementType::Insert && affected == Some(1) { statement.last_row_id()? } else { None };
+        if self.autocommit && !self.manual {
+            db.commit()?;
+        }
         let output = if block { self.output()? } else { Vec::new() };
-        Ok(Done { affected, output })
+        Ok(Done { affected, output, row_id })
     }
 }
 
@@ -261,21 +360,36 @@ impl Session for Open {
         self.db.oci_attr::<TransactionInProgress>().unwrap_or(false)
     }
 
+    /// Every change opens one by itself.
+    fn begin(&mut self) -> Result<()> {
+        self.manual = true;
+        Ok(())
+    }
+
+    /// Oracle keeps savepoints until the end of the transaction.
+    fn release(&mut self, _savepoint: &str) -> Result<()> {
+        Ok(())
+    }
+
     fn commit(&mut self) -> Result<()> {
+        self.manual = false;
         Ok(self.db.commit()?)
     }
 
     fn rollback(&mut self) -> Result<()> {
+        self.manual = false;
         Ok(self.db.rollback()?)
     }
 
     fn schemas(&mut self) -> Result<(Vec<String>, Option<String>)> {
         let names = self.db.query_as::<String>("SELECT username FROM all_users ORDER BY username", &[])?;
-        let current = self.db.query_row_as("SELECT sys_context('USERENV', 'CURRENT_SCHEMA') FROM dual", &[])?;
+        self.schema = None;
+        let current = self.current_schema()?;
         Ok((names.collect::<oracle::Result<_>>()?, Some(current)))
     }
 
     fn use_schema(&mut self, schema: &str) -> Result<()> {
+        self.schema = None;
         self.db.execute(&format!("ALTER SESSION SET CURRENT_SCHEMA = {}", ferrit_driver::quote(schema)), &[])?;
         Ok(())
     }
@@ -318,6 +432,7 @@ impl Session for Open {
                           (SELECT count(*) FROM all_constraints k JOIN all_cons_columns kc
                              ON kc.owner = k.owner AND kc.constraint_name = k.constraint_name
                            WHERE k.owner = c.owner AND k.table_name = c.table_name AND k.constraint_type = 'P'
+                             AND k.status = 'ENABLED'
                              AND kc.column_name = c.column_name),
                           c.virtual_column
                    FROM all_tab_cols c WHERE c.owner = :1 AND c.table_name = :2 AND c.hidden_column = 'NO' ORDER BY c.column_id";
@@ -434,8 +549,24 @@ impl Session for Open {
         Ok(routines.into_iter().map(|(_, routine)| routine).collect())
     }
 
-    fn edit_target(&mut self, _origins: &[Option<Origin>]) -> Result<EditTarget> {
-        bail!("Ferrit cannot change rows of Oracle yet")
+    fn edit_target(&mut self, origins: &[Option<Origin>]) -> Result<EditTarget> {
+        ensure!(
+            origins.iter().any(Option::is_some),
+            "in Oracle Ferrit can change only the rows of a plain query: SELECT columns FROM one table, with or without WHERE and ORDER BY"
+        );
+        let (schema, table) = single_table(origins)?;
+        let (mut schema, mut table) = (schema.to_string(), table.to_string());
+        let mut columns = self.table_columns(&schema, &table)?;
+        if columns.is_empty() {
+            let sql = "SELECT table_owner, table_name FROM all_synonyms WHERE synonym_name = :1 AND owner IN (:2, 'PUBLIC') AND db_link IS NULL
+                       ORDER BY DECODE(owner, 'PUBLIC', 1, 0)";
+            if let Some(found) = self.db.query_as::<(String, String)>(sql, &[&table, &schema])?.next() {
+                (schema, table) = found?;
+                columns = self.table_columns(&schema, &table)?;
+            }
+        }
+        let names: Vec<_> = origins.iter().map(|o| o.as_ref().map(|o| o.column.clone())).collect();
+        ferrit_driver::edit_target(&schema, &table, &columns, &names)
     }
 
     fn activity(&mut self) -> Result<Activity> {

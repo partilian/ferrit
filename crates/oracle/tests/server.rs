@@ -371,3 +371,89 @@ fn code_of_other_users() {
     assert!(c.0.objects("SYS").unwrap().len() > 100);
     assert!(!c.0.catalog("SYS").unwrap().is_empty());
 }
+
+#[test]
+fn tables_behind_a_result() {
+    let Some(mut c) = connect(&["view ferrit_edit_view", "synonym ferrit_edit_syn", "table \"Ferrit odd\"", "table ferrit_edit", "table ferrit_loose"]) else { return };
+    let s = &mut *c.0;
+    let schema = s.schemas().unwrap().1.unwrap();
+    script(s, "create table ferrit_edit (a number, b number, note varchar2(20), twice as (a * 2), primary key (a, b)); insert into ferrit_edit (a, b) values (1, 1);
+        create table \"Ferrit odd\" (\"Id\" number primary key, note varchar2(9)); create table ferrit_loose (x number, constraint ferrit_off primary key (x) disable);
+        create view ferrit_edit_view as select * from ferrit_edit");
+    let mut target = |sql: &str| {
+        let columns = run(s, sql).unwrap_or_else(|e| panic!("{sql}: {e:#}")).1.columns;
+        s.edit_target(&columns.into_iter().map(|c| c.origin).collect::<Vec<_>>())
+    };
+    let found = target("select t.note as text, a + 1 as next, t.b, a, twice, rowid from ferrit_edit t where a > 0 order by 1").unwrap();
+    assert_eq!((found.schema.as_str(), found.table.as_str()), (schema.as_str(), "FERRIT_EDIT"));
+    let names: Vec<_> = found.columns.iter().map(|c| c.as_ref().map(|c| c.name.as_str())).collect();
+    assert_eq!(names, [Some("NOTE"), None, Some("B"), Some("A"), Some("TWICE"), None]);
+    assert!(found.columns[4].as_ref().unwrap().computed);
+    assert_eq!(target(&format!("select * from {schema}.ferrit_edit")).unwrap().columns.len(), 4);
+    assert_eq!(target("select * from \"Ferrit odd\"").unwrap().columns[0].as_ref().unwrap().name, "Id");
+    for (sql, reason) in [
+        ("select a, note from ferrit_edit", "primary key B is not"),
+        ("select * from ferrit_edit_view", "no primary key"),
+        ("select * from ferrit_loose", "no primary key"),
+        ("select t.a, t.b, o.\"Id\" from ferrit_edit t left join \"Ferrit odd\" o on 1 = 1", "plain query"),
+        ("select max(a) a, max(b) b from ferrit_edit", "plain query"),
+    ] {
+        let error = target(sql).unwrap_err().to_string();
+        assert!(error.contains(reason), "{sql}: {error}");
+    }
+}
+
+#[test]
+fn several_statements_in_one_transaction() {
+    let Some(mut c) = connect(&["table ferrit_rows"]) else { return };
+    let s = &mut *c.0;
+    script(s, "create table ferrit_rows (id number generated always as identity primary key, n number default 5)");
+    let count = "select count(*) from ferrit_rows";
+    // Although every statement is committed otherwise
+    s.begin().unwrap();
+    let mut sink = Collect::default();
+    let done = s.run("insert into ferrit_rows (id) values (default)", &mut sink).unwrap();
+    let id = done.row_id.expect("a new row has a ROWID");
+    assert_eq!(one(s, &format!("select n from ferrit_rows where rowid = '{id}'")), "5");
+    assert!(s.in_transaction());
+    s.rollback().unwrap();
+    assert_eq!(one(s, count), "0");
+    s.begin().unwrap();
+    run(s, "insert into ferrit_rows (n) values (1)").unwrap();
+    s.commit().unwrap();
+    // From here on again one by one
+    run(s, "insert into ferrit_rows (n) values (2)").unwrap();
+    assert!(!s.in_transaction());
+    assert_eq!(one(&mut *another(true, false), count), "2");
+    let mut manual = another(false, false);
+    run(&mut *manual, "insert into ferrit_rows (n) values (3)").unwrap();
+    run(&mut *manual, "savepoint ferrit_rows").unwrap();
+    run(&mut *manual, "delete from ferrit_rows").unwrap();
+    run(&mut *manual, "rollback to savepoint ferrit_rows").unwrap();
+    manual.release("ferrit_rows").unwrap();
+    assert_eq!(one(&mut *manual, count), "3");
+    manual.rollback().unwrap();
+    // Only the first of several rows would have one
+    assert_eq!(s.run("insert into ferrit_rows (n) select level from dual connect by level < 4", &mut sink).unwrap().row_id, None);
+}
+
+/// Types that came with versions 21 and 23.
+#[test]
+fn values_of_new_types() {
+    let Some(mut c) = connect(&["table ferrit_new"]) else { return };
+    let s = &mut *c.0;
+    if let Err(error) = run(s, "create table ferrit_new (id number primary key, b boolean, j json, x xmltype)") {
+        eprintln!("skipped: {error:#}");
+        return;
+    }
+    run(s, "insert into ferrit_new values (1, true, json('{\"a\": [1, \"ω\"]}'), xmltype('<a>1</a>'))").unwrap();
+    for column in ["b", "j", "x"] {
+        let (_, sink) = run(s, &format!("select {column} from ferrit_new")).unwrap_or_else(|e| panic!("{column}: {e:#}"));
+        println!("{column}: {} {:?}", sink.columns[0].type_name, sink.rows[0]);
+        assert!(sink.rows[0][0].is_some());
+    }
+    let (_, sink) = run(s, "select * from ferrit_new t where id > 0 order by id -- all").unwrap();
+    assert_eq!(sink.columns.iter().map(|c| c.type_name.as_str()).collect::<Vec<_>>(), ["NUMBER", "BOOLEAN", "JSON", "XML"]);
+    assert_eq!(sink.rows[0][2].as_deref(), Some("{\"a\":[1,\"ω\"]}"));
+    assert!(sink.columns.iter().all(|c| c.origin.is_some()));
+}

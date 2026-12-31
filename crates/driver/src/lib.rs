@@ -3,6 +3,7 @@
 
 pub mod plan;
 pub mod script;
+pub mod select;
 
 use anyhow::{Context, Result, ensure};
 use serde::{Deserialize, Serialize};
@@ -141,6 +142,9 @@ pub struct Done {
     pub affected: Option<u64>,
     /// What the statement printed, for example with DBMS_OUTPUT.
     pub output: Vec<String>,
+    /// Where Oracle has put a new row.
+    #[serde(skip)]
+    pub row_id: Option<String>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
@@ -289,6 +293,16 @@ pub trait Session: Send {
     /// How the database is going to run a statement. With `measure` the statement runs,
     /// and what it changes is rolled back.
     fn plan(&mut self, sql: &str, measure: bool) -> Result<plan::Plan>;
+
+    /// Opens a transaction for several statements, also if every single one is committed otherwise.
+    fn begin(&mut self) -> Result<()> {
+        self.run("BEGIN", &mut Collect::default()).map(|_| ())
+    }
+
+    /// Forgets a savepoint and keeps what was done since.
+    fn release(&mut self, savepoint: &str) -> Result<()> {
+        self.run(&format!("RELEASE SAVEPOINT {savepoint}"), &mut Collect::default()).map(|_| ())
+    }
 
     /// The table behind a result, or why its rows cannot be changed.
     fn edit_target(&mut self, origins: &[Option<Origin>]) -> Result<EditTarget> {

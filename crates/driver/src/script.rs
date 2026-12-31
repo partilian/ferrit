@@ -101,7 +101,7 @@ fn reads(sql: &str, kind: Kind) -> bool {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum Token {
+pub(crate) enum Token {
     Word,
     Text,
     Semicolon,
@@ -110,14 +110,14 @@ enum Token {
     Other,
 }
 
-struct Scanner<'a> {
+pub(crate) struct Scanner<'a> {
     text: &'a str,
-    at: usize,
+    pub(crate) at: usize,
     kind: Kind,
 }
 
 impl<'a> Scanner<'a> {
-    fn new(text: &'a str, kind: Kind) -> Self {
+    pub(crate) fn new(text: &'a str, kind: Kind) -> Self {
         Self { text, at: 0, kind }
     }
 
@@ -189,7 +189,7 @@ impl<'a> Scanner<'a> {
     }
 
     /// The next token without spaces and comments, with its start.
-    fn next(&mut self) -> Option<(Token, usize)> {
+    pub(crate) fn next(&mut self) -> Option<(Token, usize)> {
         loop {
             let c = self.rest().chars().next()?;
             if c.is_whitespace() || c == '\u{feff}' {

@@ -38,7 +38,7 @@ You need Windows 11, 64-bit. Rights of an administrator are not needed.
 [release page](https://github.com/partilian/ferrit/releases/latest), or use PowerShell.
 
 ```
-Invoke-WebRequest https://github.com/partilian/ferrit/releases/download/v1.0.1/ferrit-1.0.1-x86_64-setup.exe -OutFile ferrit-setup.exe
+Invoke-WebRequest https://github.com/partilian/ferrit/releases/download/v1.1.0/ferrit-1.1.0-x86_64-setup.exe -OutFile ferrit-setup.exe
 Get-FileHash ferrit-setup.exe
 .\ferrit-setup.exe
 ```
@@ -163,8 +163,9 @@ change". With the keyboard, `Enter` or `F2` opens a cell and `Tab` goes to the n
 
 **It does not open?** Then Ferrit shows the value and the reason. The query has to read from
 one table, and the primary key has to be in the result. `SELECT *` from a table with a primary key
-always works. Views, joins, computed columns and binary values cannot be changed here, and
-neither can rows of Oracle yet.
+always works. Views, joins, computed columns and binary values cannot be changed here. In
+Oracle the query has to be plain: `SELECT` columns `FROM` one table, with or without `WHERE` and
+`ORDER BY`.
 
 ## Add and delete rows
 

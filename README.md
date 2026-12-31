@@ -146,8 +146,8 @@ people: for that, give the database user only the rights it needs.
 ## Changing data
 
 - It works when the query reads from one table and has its primary key in the result, on
-  PostgreSQL, SQLite, MySQL and MariaDB. Which table and column a value comes from is told by
-  the database itself. Otherwise a double click shows the value and the reason.
+  all databases. Which table and column a value comes from is told by the database itself, only
+  for Oracle Ferrit reads it from the query. Otherwise a double click shows the value and the reason.
 - "Review and save" shows one statement for each row: first the `DELETE`, then the `UPDATE`,
   then the `INSERT` statements. They run in one transaction, all or none.
 - An `UPDATE` finds its row by the primary key **and** by the old values. If somebody else has
@@ -236,7 +236,13 @@ the folder to `PATH`. Enter host, port and service, or leave the host empty and 
 a name from `tnsnames.ora`. A name that is not in that file is noticed only after a minute or
 more, because the client also looks for a server of that name.
 
-- Rows cannot be changed in the table yet, and plans cannot be measured.
+- Rows can be changed in the result of a plain query: `SELECT` columns `FROM` one table, with or
+  without `WHERE` and `ORDER BY`. Oracle does not tell where the values of a result come from, so
+  Ferrit reads it from the text of the query. After `DISTINCT`, `GROUP BY` or a join it refuses.
+- Changes of `LONG` columns are saved without a check whether somebody else has changed the value.
+- Columns of the types `JSON` and `VECTOR` are read as texts. The query then runs inside another
+  one, so `FOR UPDATE` and two columns of the same name do not work with them.
+- Plans cannot be measured yet.
 - A read-only connection cannot read a table in the first seconds after it was created or altered
   (`ORA-01466`). That is how read-only transactions work in Oracle.
 - The code of packages of `SYS` comes from `ALL_SOURCE`. The bodies of most are wrapped, and only
