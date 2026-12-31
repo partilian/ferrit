@@ -9,7 +9,11 @@ use ferrit_driver::{
     tables,
 };
 use oracle::{Connection, InitParams, SqlValue, sql_type::ToSql, oci_attr::TransactionInProgress, sql_type::OracleType};
-use std::sync::Arc;
+use std::{
+    net::{TcpStream, ToSocketAddrs},
+    sync::Arc,
+    time::Duration,
+};
 
 pub struct Oracle {
     /// Folder of Oracle Instant Client; empty to search in PATH.
@@ -25,6 +29,26 @@ fn address(target: &Target) -> String {
     format!("//{}:{port}/{}", target.host, target.database)
 }
 
+/// Oracle's client looks for a server that is not there for minutes, so ask first.
+fn reach(target: &Target) -> Result<()> {
+    const TIMEOUT: Duration = Duration::from_secs(10);
+    if target.host.is_empty() {
+        return Ok(());
+    }
+    let port = if target.port == 0 { 1521 } else { target.port };
+    let host = target.host.trim_start_matches('[').trim_end_matches(']');
+    let addresses = (host, port).to_socket_addrs().with_context(|| format!("there is no address for the host {host}"))?;
+    let mut last = None;
+    for address in addresses {
+        match TcpStream::connect_timeout(&address, TIMEOUT) {
+            Ok(_) => return Ok(()),
+            Err(error) => last = Some(error),
+        }
+    }
+    let error = last.map(anyhow::Error::from).unwrap_or_else(|| anyhow!("no address"));
+    Err(error.context(format!("no answer from {host}, port {port}")))
+}
+
 impl Driver for Oracle {
     fn connect(&self, target: &Target, password: &str) -> Result<Box<dyn Session>> {
         // The client can be loaded only once per process
@@ -38,6 +62,7 @@ impl Driver for Oracle {
                  unpack it and choose its folder in the settings",
             )?;
         }
+        reach(target)?;
         let mut db = Connection::connect(&target.user, password, address(target))?;
         // A commit after each statement would also end the read-only transaction
         db.set_autocommit(target.autocommit && !target.read_only);
@@ -259,6 +284,8 @@ impl Session for Open {
         let sql = "SELECT object_name, object_type FROM all_objects
                    WHERE owner = :1 AND object_type IN ('TABLE', 'VIEW', 'MATERIALIZED VIEW', 'INDEX', 'SEQUENCE',
                                                         'PROCEDURE', 'FUNCTION', 'PACKAGE')
+                     -- Neither the sequences behind identity columns nor the recycle bin
+                     AND NOT (object_type = 'SEQUENCE' AND object_name LIKE 'ISEQ$$%') AND object_name NOT LIKE 'BIN$%'
                    ORDER BY object_name";
         let mut objects = Vec::new();
         for row in self.db.query_as::<(String, String)>(sql, &[&schema])? {
@@ -291,13 +318,14 @@ impl Session for Open {
                           (SELECT count(*) FROM all_constraints k JOIN all_cons_columns kc
                              ON kc.owner = k.owner AND kc.constraint_name = k.constraint_name
                            WHERE k.owner = c.owner AND k.table_name = c.table_name AND k.constraint_type = 'P'
-                             AND kc.column_name = c.column_name)
-                   FROM all_tab_columns c WHERE c.owner = :1 AND c.table_name = :2 ORDER BY c.column_id";
-        let rows = self.db.query_as::<(String, String, String, i64)>(sql, &[&schema, &table])?;
+                             AND kc.column_name = c.column_name),
+                          c.virtual_column
+                   FROM all_tab_cols c WHERE c.owner = :1 AND c.table_name = :2 AND c.hidden_column = 'NO' ORDER BY c.column_id";
+        let rows = self.db.query_as::<(String, String, String, i64, String)>(sql, &[&schema, &table])?;
         let mut columns = Vec::new();
         for row in rows {
-            let (name, type_name, nullable, keys) = row?;
-            columns.push(TableColumn { name, type_name, nullable: nullable == "Y", primary_key: keys > 0, computed: false });
+            let (name, type_name, nullable, keys, computed) = row?;
+            columns.push(TableColumn { name, type_name, nullable: nullable == "Y", primary_key: keys > 0, computed: computed == "YES" });
         }
         Ok(columns)
     }
@@ -318,19 +346,23 @@ impl Session for Open {
                 what = "MATERIALIZED_VIEW";
             }
         }
+        let code = matches!(kind, ObjectKind::Procedure | ObjectKind::Function | ObjectKind::Package);
         let mut ddl = match self.metadata(what, name, schema) {
-            Ok(ddl) => ddl,
-            Err(error) => {
+            // Of the code of SYS there is only the first line
+            Ok(ddl) if !(code && schema == "SYS") => ddl,
+            result => {
                 // Other schemas need the role SELECT_CATALOG_ROLE, but their code is in ALL_SOURCE
                 let mut texts = Vec::new();
-                if matches!(kind, ObjectKind::Procedure | ObjectKind::Function | ObjectKind::Package) {
+                if code {
                     texts.extend(self.source(schema, name, what)?);
                     if kind == ObjectKind::Package {
                         let body = self.source(schema, name, "PACKAGE BODY")?;
                         texts.push(body.unwrap_or_else(|| "-- There is no package body, or the user may not see it.\n".into()));
                     }
                 }
-                ensure!(texts.len() > usize::from(kind == ObjectKind::Package), "{error}");
+                if texts.len() <= usize::from(kind == ObjectKind::Package) {
+                    return Ok(result?);
+                }
                 return Ok(texts.join("\n"));
             }
         };

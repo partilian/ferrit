@@ -1,1 +1,1 @@
-Ferrit has an installer and updates itself. It asks GitHub for a new version at the start and once a day, which you can switch off in the settings, and installs one only when you say so.
+Ferrit has been tested with a real Oracle database, version 23.26. A wrong address of an Oracle server is now noticed within seconds, the code of system packages is shown in full, and the sequences that Oracle makes for identity columns are hidden.

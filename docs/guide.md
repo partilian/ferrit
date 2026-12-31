@@ -38,7 +38,7 @@ You need Windows 11, 64-bit. Rights of an administrator are not needed.
 [release page](https://github.com/partilian/ferrit/releases/latest), or use PowerShell.
 
 ```
-Invoke-WebRequest https://github.com/partilian/ferrit/releases/download/v1.0.0/ferrit-1.0.0-x86_64-setup.exe -OutFile ferrit-setup.exe
+Invoke-WebRequest https://github.com/partilian/ferrit/releases/download/v1.0.1/ferrit-1.0.1-x86_64-setup.exe -OutFile ferrit-setup.exe
 Get-FileHash ferrit-setup.exe
 .\ferrit-setup.exe
 ```
@@ -359,22 +359,24 @@ number of rows that are read at once, and the folder of the Oracle client.
 
 ## About each database
 
-Ferrit is tested with PostgreSQL 19, MySQL 8.4, MariaDB 11.8 and SQLite. Older versions may differ.
+Ferrit is tested with PostgreSQL 19, MySQL 8.4, MariaDB 11.8, Oracle Database 23.26 (the free
+edition) and SQLite. Older versions may differ.
 
 **PostgreSQL:** `COPY` with `STDIN` or `STDOUT` is not supported.
 
 **SQLite** opens files that exist, and does not create new ones. There are no sessions to show.
 
-**Oracle has not been tried on a real server yet.** It needs the 64-bit
+**Oracle** needs the 64-bit
 [Oracle Instant Client](https://www.oracle.com/database/technologies/instant-client/winx64-64-downloads.html),
 "Basic" or "Basic Light". Unpack it and choose its folder in the settings. Enter host, port and
 service, or leave the host empty and enter a name from `tnsnames.ora`. PL/SQL blocks end with a
-line that contains only `/`, as in SQL*Plus.
+line that contains only `/`, as in SQL*Plus. A read-only connection cannot read a table in the first
+seconds after it was created or altered (`ORA-01466`); try again a little later.
 
 **MySQL and MariaDB:** `DELIMITER` lines work, but you do not need them. Of a procedure with several results Ferrit shows the first one. With "Commit after
 every statement" switched off, a query that calls a function which writes is committed at once.
 
-If you try Oracle or an older version of the others, [say how it went](https://github.com/partilian/ferrit/issues). That
+If you try an older version, [say how it went](https://github.com/partilian/ferrit/issues). That
 helps, also when everything works.
 
 ## Where your data is
@@ -452,6 +454,9 @@ again.
 
 **"Oracle Instant Client was not found".** Choose its folder in the settings. It has to be the 64-bit
 version.
+
+**Connecting to Oracle takes a minute and fails.** The name is probably not in `tnsnames.ora`.
+Check it, or enter host, port and service instead.
 
 Something else? [Report it](https://github.com/partilian/ferrit/issues), and leave out names
 and data that you do not want to make public.

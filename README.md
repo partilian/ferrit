@@ -12,7 +12,7 @@ wait for each other, and the [user guide](https://partilian.github.io/ferrit/gui
 The shop in the picture is invented.
 
 Ferrit is made for Windows 11. It is tested with PostgreSQL 19, MySQL 8.4,
-MariaDB 11.8 and SQLite. **The driver for Oracle has not been tried on a real server yet.**
+MariaDB 11.8, Oracle Database 23.26 (the free edition) and SQLite. Older versions may differ.
 
 ## Start
 
@@ -233,7 +233,14 @@ Ferrit needs the 64-bit
 [Oracle Instant Client](https://www.oracle.com/database/technologies/instant-client/winx64-64-downloads.html)
 ("Basic" or "Basic Light"). Unpack it and choose its folder in the settings, or add
 the folder to `PATH`. Enter host, port and service, or leave the host empty and enter
-a name from `tnsnames.ora`.
+a name from `tnsnames.ora`. A name that is not in that file is noticed only after a minute or
+more, because the client also looks for a server of that name.
+
+- Rows cannot be changed in the table yet, and plans cannot be measured.
+- A read-only connection cannot read a table in the first seconds after it was created or altered
+  (`ORA-01466`). That is how read-only transactions work in Oracle.
+- The code of packages of `SYS` comes from `ALL_SOURCE`. The bodies of most are wrapped, and only
+  some users may see them.
 
 ## Build
 
@@ -269,6 +276,14 @@ as `ferrit_types` and `ferrit_locks`, and leave them there.
 
 ```powershell
 $env:FERRIT_TEST_MYSQL = 'localhost:3306:root:password'; cargo test -p ferrit-mysql
+```
+
+Those of the Oracle driver need Oracle Instant Client, and a database you can throw away. The file
+has five lines: host, port, service, user and password. What the tests create begins with `FERRIT_`
+and is dropped again, and so is anything of the user that already has such a name.
+
+```powershell
+$env:FERRIT_TEST_ORACLE_CLIENT = 'C:\instantclient_23_0'; $env:FERRIT_TEST_ORACLE = 'C:\oracle.txt'; cargo test -p ferrit-oracle
 ```
 
 ## Code
