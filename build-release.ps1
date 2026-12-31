@@ -21,14 +21,15 @@ try {
     Remove-Item Env:CARGO_ENCODED_RUSTFLAGS, Env:CFLAGS
 }
 
-foreach ($name in 'ferrit.exe', 'WebView2Loader.dll') {
-    $file = Join-Path $PSScriptRoot "target\release\$name"
-    $bytes = [IO.File]::ReadAllBytes($file)
-    foreach ($encoding in 'iso-8859-1', 'utf-16') {
-        $text = [Text.Encoding]::GetEncoding($encoding).GetString($bytes)
-        if ($text.IndexOf($env:USERNAME, [StringComparison]::OrdinalIgnoreCase) -ge 0) {
-            throw "$file contains the user name, do not publish it"
-        }
+# Ferrit has to start without any file next to it
+if (objdump -p target\release\ferrit.exe | Select-String 'DLL Name: WebView2Loader') { throw 'ferrit.exe still needs WebView2Loader.dll next to it' }
+
+$file = Join-Path $PSScriptRoot 'target\release\ferrit.exe'
+$bytes = [IO.File]::ReadAllBytes($file)
+foreach ($encoding in 'iso-8859-1', 'utf-16') {
+    $text = [Text.Encoding]::GetEncoding($encoding).GetString($bytes)
+    if ($text.IndexOf($env:USERNAME, [StringComparison]::OrdinalIgnoreCase) -ge 0) {
+        throw "$file contains the user name, do not publish it"
     }
-    Write-Output "$name is ready and does not contain the user name."
 }
+Write-Output 'ferrit.exe is ready, needs no other file and does not contain the user name.'

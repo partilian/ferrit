@@ -27,10 +27,17 @@ fn installed() -> bool {
     std::env::current_exe().is_ok_and(|exe| exe.with_file_name("uninstall.exe").exists())
 }
 
-/// The folder that somebody has chosen with `--data=folder` or `FERRIT_DATA`.
+/// Next to a copy that was not installed, this folder keeps everything together.
+const PORTABLE: &str = "ferrit-data";
+
+/// The folder that somebody has chosen with `--data=folder`, `FERRIT_DATA` or by creating
+/// the folder `ferrit-data` next to the program.
 pub fn data_folder() -> Option<PathBuf> {
     let named = std::env::args_os().find_map(|arg| Some(PathBuf::from(arg.to_str()?.strip_prefix("--data=")?)));
-    named.or_else(|| std::env::var_os("FERRIT_DATA").map(PathBuf::from))
+    named.or_else(|| std::env::var_os("FERRIT_DATA").map(PathBuf::from)).or_else(|| {
+        let folder = std::env::current_exe().ok()?.with_file_name(PORTABLE);
+        (folder.is_dir() && !installed()).then_some(folder)
+    })
 }
 
 #[tauri::command]

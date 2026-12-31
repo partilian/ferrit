@@ -313,6 +313,106 @@ fn plans() {
     assert!(s.plan("select nonsense from dual", false).unwrap_err().to_string().contains("ORA-00904"));
 }
 
+/// All steps, from the top.
+fn all<'a>(nodes: &'a [Node], into: &mut Vec<&'a Node>) {
+    for node in nodes {
+        into.push(node);
+        all(&node.children, into);
+    }
+}
+
+#[test]
+fn measured_plans() {
+    let Some(mut c) = connect(&["table ferrit_m1", "table ferrit_m2", "table ferrit_m3", "sequence ferrit_ms"]) else { return };
+    let s = &mut *c.0;
+    script(s, "create table ferrit_m1 (id int primary key, n int, pad varchar2(100)); create table ferrit_m2 (id int primary key, a int, pad varchar2(100));
+        create table ferrit_m3 (id int primary key, j json); create sequence ferrit_ms; create index ferrit_m2_a on ferrit_m2 (a);
+        insert into ferrit_m1 select level, mod(level, 10), rpad('x', 100, 'x') from dual connect by level <= 5000;
+        insert into ferrit_m2 select level, mod(level, 5000), rpad('x', 100, 'x') from dual connect by level <= 20000;
+        insert into ferrit_m3 values (1, '{\"a\": 1}');");
+    run(s, "begin dbms_stats.gather_table_stats(user, 'FERRIT_M1'); dbms_stats.gather_table_stats(user, 'FERRIT_M2'); end;").unwrap();
+    let join = "select count(b.pad) from ferrit_m1 a join ferrit_m2 b on b.a = a.id where a.n = 3 and a.pad like 'x%' and a.id < 300 -- the end";
+    if let Err(error) = s.plan(join, true) {
+        eprintln!("only half tested, the user has no right to see the counters: {error:#}");
+        assert!(format!("{error:#}").contains("SELECT_CATALOG_ROLE"), "{error:#}");
+        return;
+    }
+    let level = "select value from v$parameter where name = 'statistics_level'";
+    let before = one(s, level);
+    let plan = s.plan(join, true).unwrap();
+    println!("{}\n{:#?}", plan.text, plan.nodes);
+    assert!(plan.measured && plan.text.contains("A-Rows") && plan.nodes.len() == 1);
+    let mut steps = Vec::new();
+    all(&plan.nodes, &mut steps);
+    assert!(steps.iter().all(|n| n.ms.is_some() && n.actual_rows.is_some()));
+    // Of the two joins that Oracle had prepared there is only the one that ran
+    let titles = |plan: &ferrit_driver::plan::Plan| { let mut steps = Vec::new(); all(&plan.nodes, &mut steps); steps.iter().map(|n| n.title.clone()).collect::<Vec<_>>() };
+    assert!(!titles(&plan).iter().any(|t| t.contains("STATISTICS COLLECTOR") || t.contains("HASH JOIN")), "{:?}", titles(&plan));
+    let expected = s.plan(join, false).unwrap();
+    assert!(!titles(&expected).iter().any(|t| t.contains("STATISTICS COLLECTOR") || t.contains("HASH JOIN")), "{:?}", titles(&expected));
+    let inner = steps.iter().find(|n| n.title.contains("on FERRIT_M2") && n.title.contains("ROWID")).unwrap();
+    assert_eq!(inner.actual_rows, Some(120.0));
+    assert!(inner.notes.contains(&("Runs".into(), "120".into())), "{inner:?}");
+    assert_eq!(one(s, level), before);
+
+    // More rows than fit into one answer
+    let plan = s.plan("select * from ferrit_m2", true).unwrap();
+    assert_eq!(find(&plan.nodes, "on FERRIT_M2").unwrap().actual_rows, Some(20000.0));
+    let plan = s.plan("select /*+ parallel(4) full(b) */ count(pad) from ferrit_m2 b", true).unwrap();
+    assert_eq!(find(&plan.nodes, "on FERRIT_M2").unwrap().actual_rows, Some(20000.0), "{}", plan.text);
+    // A type that is read as a text
+    let plan = s.plan("select id, j from ferrit_m3", true).unwrap();
+    assert_eq!(find(&plan.nodes, "FERRIT_M3").unwrap().actual_rows, Some(1.0));
+
+    // Changes are undone, with a trigger too, and nothing is committed
+    run(s, "create trigger ferrit_mt after update on ferrit_m1 for each row begin insert into ferrit_m3 (id) values (10 + :new.id); end;").unwrap();
+    let plan = s.plan("update ferrit_m1 set n = 77 where id <= 40", true).unwrap();
+    assert!(plan.nodes[0].title.contains("UPDATE") && find(&plan.nodes, "SYS_C").is_some_and(|n| n.actual_rows == Some(40.0)), "{}", plan.text);
+    assert!(!s.in_transaction());
+    assert_eq!(one(s, "select count(*) from ferrit_m1 where n = 77"), "0");
+    assert_eq!(one(s, "select count(*) from ferrit_m3"), "1");
+    s.plan("insert into ferrit_m3 (id) select 100 + level from dual connect by level <= 5", true).unwrap();
+    s.plan("delete from ferrit_m2 where id < 10", true).unwrap();
+    s.plan("merge into ferrit_m1 t using (select 1 id from dual) q on (t.id = q.id) when matched then update set n = 77", true).unwrap();
+    s.plan("select * from ferrit_m1 where id = 1 for update", true).unwrap();
+    assert!(!s.in_transaction());
+    assert_eq!(one(s, "select (select count(*) from ferrit_m3) + (select count(*) from ferrit_m2) + (select count(*) from ferrit_m1 where n = 77) from dual"), "20001");
+
+    // The user's own transaction goes on, after an error too
+    let mut manual = another(false, false);
+    run(&mut *manual, "delete from ferrit_m1 where id = 1").unwrap();
+    manual.plan("delete from ferrit_m1", true).unwrap();
+    assert!(manual.plan("insert into ferrit_m1 (id) select id from ferrit_m1", true).unwrap_err().to_string().contains("ORA-00001"));
+    assert!(manual.in_transaction());
+    assert_eq!(one(&mut *manual, "select count(*) from ferrit_m1"), "4999");
+    assert_eq!(one(&mut *manual, level), before);
+    manual.rollback().unwrap();
+
+    for sql in ["create table ferrit_m4 as select * from ferrit_m1", "begin null; end;", "create index ferrit_mi on ferrit_m1 (n)"] {
+        assert!(s.plan(sql, true).unwrap_err().to_string().contains("measures only"), "{sql}");
+    }
+    let mut reader = another(false, true);
+    // A new table cannot be read in a read-only transaction for a moment
+    let started = Instant::now();
+    let plan = loop {
+        match reader.plan("select count(*) from ferrit_m1", true) {
+            Err(error) if error.to_string().contains("ORA-01466") && started.elapsed() < Duration::from_secs(20) => std::thread::sleep(Duration::from_millis(500)),
+            result => break result.unwrap(),
+        }
+    };
+    assert!(plan.measured);
+    assert!(reader.plan("select ferrit_ms.nextval from dual", true).is_ok() && reader.plan("delete from ferrit_m1", true).is_err());
+
+    // Cancel works, and the session stays usable
+    let cancel = s.canceller();
+    let stop = std::thread::spawn(move || { std::thread::sleep(Duration::from_millis(1500)); cancel().unwrap() });
+    let started = Instant::now();
+    let error = s.plan("select count(*) from ferrit_m2 a, ferrit_m2 b, ferrit_m2 c where a.pad || b.pad <> c.pad", true).unwrap_err();
+    stop.join().unwrap();
+    assert!(error.to_string().contains("ORA-01013") && started.elapsed() < Duration::from_secs(15), "{error:#}");
+    assert_eq!(one(s, level), before);
+}
+
 #[test]
 fn sessions_that_wait_for_each_other() {
     let Some(mut c) = connect(&["table ferrit_locks"]) else { return };
@@ -335,7 +435,12 @@ fn sessions_that_wait_for_each_other() {
     let (waiting, holding) = loop {
         let activity = s.activity().unwrap();
         let peer = |id: &str| activity.sessions.iter().find(|p| p.id == id).cloned();
-        if let Some(waiting) = peer(&second).filter(|p| !p.blocked_by.is_empty()) {
+        let waiting = peer(&second).filter(|p| !p.blocked_by.is_empty());
+        if let Some(other) = waiting.as_ref().filter(|p| p.blocked_by != [first.clone()]) {
+            // For a moment it may wait for something else, such as a process of the server
+            eprintln!("waits for {:?}: {:?}", other.blocked_by, other.waits);
+        }
+        if let Some(waiting) = waiting.filter(|p| p.blocked_by == [first.clone()]) {
             println!("{:?}", activity.note);
             break (waiting, peer(&first).unwrap());
         }

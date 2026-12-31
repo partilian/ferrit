@@ -4,6 +4,8 @@ use ferrit_core::{
     Activity, Answer, Column, Connection, EditTarget, Exported, Format, HistoryEntry, Kind, Object, ObjectKind, Opened, Origin, Plan, Routine, Row, RowChange, SavedRows, Settings, Snippet, Statement, Table,
     TableColumn, Workbench,
 };
+#[cfg(all(windows, target_env = "gnu"))]
+mod loader;
 mod update;
 
 use std::{path::PathBuf, sync::Arc};
@@ -242,6 +244,20 @@ fn forget_passwords(identifier: &str) -> i32 {
     }
 }
 
+/// There is no window yet that could show why Ferrit does not start.
+fn give_up(reason: &str) -> ! {
+    let text = format!("Ferrit cannot start: {reason}");
+    #[cfg(windows)]
+    {
+        use windows_sys::Win32::UI::WindowsAndMessaging::{MB_ICONERROR, MessageBoxW};
+        let wide = |text: &str| text.encode_utf16().chain([0]).collect::<Vec<u16>>();
+        // SAFETY: both texts end with a zero and live during the call
+        unsafe { MessageBoxW(std::ptr::null_mut(), wide(&text).as_ptr(), wide("Ferrit").as_ptr(), MB_ICONERROR) };
+    }
+    eprintln!("{text}");
+    std::process::exit(1)
+}
+
 fn main() {
     speak_english();
     // The texts of the tabs are kept by WebView2. They belong to the connections, so
@@ -254,7 +270,11 @@ fn main() {
     if std::env::args().any(|arg| arg == "--forget-passwords") {
         std::process::exit(forget_passwords(&context.config().identifier));
     }
-    tauri::Builder::default()
+    #[cfg(all(windows, target_env = "gnu"))]
+    if let Some(folder) = update::data_folder().or_else(|| Some(PathBuf::from(std::env::var_os("LOCALAPPDATA")?).join(&context.config().identifier))) {
+        loader::keep_in(folder);
+    }
+    let result = tauri::Builder::default()
         .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_updater::Builder::new().build())
         .manage(update::Found::default())
@@ -264,7 +284,10 @@ fn main() {
                 Some(folder) => folder,
                 None => app.path().app_data_dir()?,
             };
-            app.manage(Arc::new(Workbench::new(&folder)?));
+            match Workbench::new(&folder) {
+                Ok(bench) => app.manage(Arc::new(bench)),
+                Err(error) => give_up(&format!("its folder {} cannot be used. {error:#}", folder.display())),
+            };
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![
@@ -272,6 +295,8 @@ fn main() {
             run, more, cancel, in_transaction, catalog, export, commit, rollback, schemas, use_schema, objects, table_columns, ddl, routines, edit_target, save_rows, plan, activity, stop_session, snippets, save_snippet, delete_snippet, history, clear_history, settings, save_settings,
             update::about, update::check_update, update::download_update, update::install_update, update::open_release_page
         ])
-        .run(context)
-        .expect("Ferrit cannot start");
+        .run(context);
+    if let Err(error) = result {
+        give_up(&format!("{error}. It needs the Microsoft Edge WebView2 Runtime, which is a part of Windows 11."));
+    }
 }

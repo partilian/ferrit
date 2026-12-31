@@ -668,7 +668,7 @@ async function loadAll() {
 function drawPlanOf(sheet?: Sheet) {
   const { plan, statement } = sheet?.plan ?? {}
   const kind = desk?.connection.target.kind
-  const measures = kind === 'postgres' || kind === 'mysql'
+  const measures = kind !== 'sqlite'
   drawPlan($('plan'), plan ?? null, statement?.sql ?? '', { measure: statement && measures ? () => void explain(statement, true) : undefined })
 }
 

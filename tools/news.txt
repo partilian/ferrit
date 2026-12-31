@@ -1,1 +1,1 @@
-Rows of Oracle can now be changed, added and deleted in the table, and Ferrit shows the SQL before it saves. Tables with JSON columns open in Oracle, which they did not before.
+Plans of Oracle can be measured: "Run and measure" shows the real rows and times of each step. Ferrit is now a single file that starts without WebView2Loader.dll next to it, and a folder named ferrit-data beside a portable copy keeps your data there.

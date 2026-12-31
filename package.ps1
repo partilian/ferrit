@@ -16,7 +16,7 @@ if (Test-Path $package) { Remove-Item -Recurse -Force $package }
 $folder = Join-Path $package $name
 $licenses = Join-Path $folder 'licenses'
 New-Item -ItemType Directory $licenses | Out-Null
-Copy-Item target\release\ferrit.exe, target\release\WebView2Loader.dll, LICENSE $folder
+Copy-Item target\release\ferrit.exe, LICENSE $folder
 
 $pattern = 'licen[sc]e|copying|notice|copyright'
 $text = New-Object Text.StringBuilder
@@ -77,14 +77,19 @@ Ferrit $version
 A small, fast database IDE for PostgreSQL, SQLite, Oracle, MySQL and MariaDB.
 It is made for Windows 11.
 
-1. Unpack this folder into a place where it can stay.
-2. Start ferrit.exe. WebView2Loader.dll has to stay next to it.
+Start ferrit.exe. Nothing has to be installed, and the program needs no other file
+of this folder.
 
 Oracle also needs the 64-bit Oracle Instant Client, see the guide.
 
 Ferrit keeps connections, history and tabs in %APPDATA%\io.github.partilian.ferrit
 and %LOCALAPPDATA%\io.github.partilian.ferrit, and saved passwords in Windows
-Credential Manager. To remove Ferrit, first delete its connections in the program,
+Credential Manager. To keep the data next to the program instead, for example on
+a USB stick, create a folder named ferrit-data next to ferrit.exe before you start
+it. Passwords stay in Windows all the same. Connections that you have already are
+not copied.
+
+To remove Ferrit, first delete its connections in the program,
 which deletes their passwords, then delete these two folders and this one.
 
 Guide and source code: https://github.com/partilian/ferrit/tree/v$version

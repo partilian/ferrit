@@ -26,8 +26,10 @@ Ferrit needs the WebView2 Runtime, which Windows 11 has. The program is not sign
 Windows may warn about an unknown publisher. The release page shows the SHA-256 of the file;
 compare it with `Get-FileHash <file>`. You can also [build](#build) the program yourself.
 
-There is a zip file too, for a copy without installation. Unpack it into a folder that can stay
-and start `ferrit.exe`; `WebView2Loader.dll` has to stay next to it.
+**Portable:** there is a zip file too. Unpack it anywhere and start `ferrit.exe`. The program is this
+one file, so you can copy it alone. To keep connections, history and tabs next to it as well, for
+example on a USB stick, create a folder named `ferrit-data` beside `ferrit.exe` before you start it.
+Passwords always stay in Windows Credential Manager, so on another computer you type them again.
 
 ## Updates
 
@@ -44,7 +46,8 @@ request it shows your IP address. Switch it off in the settings under "Updates".
 Use "Installed apps" in the Windows settings. With "Delete the application data" the uninstaller
 also deletes connections, history, tabs and the saved passwords. A copy from the zip file: delete
 its connections first, which deletes their passwords, then its folder,
-`%APPDATA%\io.github.partilian.ferrit` and `%LOCALAPPDATA%\io.github.partilian.ferrit`.
+`%APPDATA%\io.github.partilian.ferrit` and `%LOCALAPPDATA%\io.github.partilian.ferrit`. With a folder
+`ferrit-data` everything is in there instead of the last two.
 
 ## What it does
 
@@ -169,14 +172,14 @@ people: for that, give the database user only the rights it needs.
 | PostgreSQL | `EXPLAIN (FORMAT JSON)` | `EXPLAIN (ANALYZE, BUFFERS)` |
 | MySQL | `EXPLAIN FORMAT=TREE`, before 8.0.18 `FORMAT=JSON` | `EXPLAIN ANALYZE`, from 8.0.18, only queries |
 | MariaDB | `EXPLAIN FORMAT=JSON` | `ANALYZE FORMAT=JSON`, only queries |
-| Oracle | `EXPLAIN PLAN` and `DBMS_XPLAN` | not yet |
+| Oracle | `EXPLAIN PLAN` and `DBMS_XPLAN` | with `STATISTICS_LEVEL = ALL`; queries, `INSERT`, `UPDATE`, `DELETE`, `MERGE` |
 | SQLite | `EXPLAIN QUERY PLAN` | not possible |
 
 **Measuring runs the statement.** Ferrit asks first if it changes something and rolls the
 changes back, inside your own transaction too. Until then the statement holds its locks,
 and used numbers of sequences stay used. The rows and times of a step are those of all
-its runs together. In PostgreSQL parallel workers add up, so a step can take longer than
-the whole statement.
+its runs together. In PostgreSQL and Oracle parallel workers add up, so a step can take
+longer than the whole statement.
 
 ## Sessions
 
@@ -242,7 +245,12 @@ more, because the client also looks for a server of that name.
 - Changes of `LONG` columns are saved without a check whether somebody else has changed the value.
 - Columns of the types `JSON` and `VECTOR` are read as texts. The query then runs inside another
   one, so `FOR UPDATE` and two columns of the same name do not work with them.
-- Plans cannot be measured yet.
+- Measuring a plan needs the right to read `V$SESSION`, `V$SQL`, `V$SQL_PLAN_STATISTICS_ALL` and
+  `V$PARAMETER`, such as the role `SELECT_CATALOG_ROLE`. Without it nothing runs. Ferrit fetches
+  all rows of a query and adds a comment to its text, so that Oracle counts this run by itself.
+  What an autonomous transaction has written stays.
+- Oracle may prepare two joins and choose one while the statement runs. The tree shows only the
+  chosen one, or in a plan that is not measured the expected one.
 - A read-only connection cannot read a table in the first seconds after it was created or altered
   (`ORA-01466`). That is how read-only transactions work in Oracle.
 - The code of packages of `SYS` comes from `ALL_SOURCE`. The bodies of most are wrapped, and only
@@ -257,8 +265,9 @@ You need Rust, Node.js and a C compiler, for example MinGW-w64 from
 .\build-release.ps1
 ```
 
-The program is then `target\release\ferrit.exe`. With the GNU toolchain it needs
-`WebView2Loader.dll` from the same folder next to it.
+The program is then `target\release\ferrit.exe` and needs no other file. With the GNU toolchain
+Microsoft's `WebView2Loader.dll` cannot be linked into it, so Ferrit carries this file inside and
+writes it into its data folder when it starts.
 
 `.\package.ps1` packs the program with the licenses of all libraries into `target\package`: the zip
 file, the installer, and `latest.json`, where installed copies look for updates. Tauri downloads
@@ -267,7 +276,7 @@ file that `$env:FERRIT_KEY` names. For a copy of your own, make a key with
 `ui\node_modules\.bin\tauri signer generate` and put its public half and your address into
 `app\tauri.conf.json`. `tools\news.txt` is what the update window shows.
 
-`ferrit.exe --data=<folder>` keeps everything but the passwords in another folder.
+`ferrit.exe --data=<folder>` keeps everything but the passwords in another folder, like `ferrit-data`.
 
 Tests: `cargo test` and `npm --prefix ui test`. The tests of the PostgreSQL driver need a server they may write
 to and are skipped without it:

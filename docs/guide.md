@@ -38,7 +38,7 @@ You need Windows 11, 64-bit. Rights of an administrator are not needed.
 [release page](https://github.com/partilian/ferrit/releases/latest), or use PowerShell.
 
 ```
-Invoke-WebRequest https://github.com/partilian/ferrit/releases/download/v1.1.0/ferrit-1.1.0-x86_64-setup.exe -OutFile ferrit-setup.exe
+Invoke-WebRequest https://github.com/partilian/ferrit/releases/download/v1.2.0/ferrit-1.2.0-x86_64-setup.exe -OutFile ferrit-setup.exe
 Get-FileHash ferrit-setup.exe
 .\ferrit-setup.exe
 ```
@@ -50,8 +50,16 @@ The installer has no certificate, so Windows may warn about an unknown publisher
 
 **2. Start it** from the Start menu.
 
-**Without installation:** the release page has a zip file too. Unpack it into a folder that can stay
-and start `ferrit.exe` there. `WebView2Loader.dll` has to stay next to it.
+**Portable, without installation:** the release page has a zip file too. Unpack it anywhere and start
+`ferrit.exe`. The program is this one file, so you can copy it alone.
+
+To keep your connections, history and tabs next to the program as well, for example on a USB stick:
+
+1. Close Ferrit.
+2. Create a folder named `ferrit-data` beside `ferrit.exe`.
+3. Start Ferrit. It begins with an empty list, because connections from before are not copied.
+
+Passwords always stay in Windows, so on another computer you type them again.
 
 ## Connect
 
@@ -253,8 +261,13 @@ then it holds its locks, and used numbers of sequences stay used.
 |---|---|---|
 | PostgreSQL | yes | yes |
 | MySQL, MariaDB | yes | only queries; MySQL from 8.0.18 |
-| Oracle | yes | not yet |
+| Oracle | yes | queries, `INSERT`, `UPDATE`, `DELETE`, `MERGE`; needs a role |
 | SQLite | yes, without costs | not possible |
+
+In Oracle, measuring needs the role `SELECT_CATALOG_ROLE` or a similar right, because the counters
+are in system views. Ferrit checks this before it runs anything. It reads all rows of a query, so
+a very large result takes its time. If a trigger or function writes in an autonomous transaction,
+that part stays.
 
 ## How was it created?
 
@@ -388,6 +401,9 @@ helps, also when everything works.
 | Texts of the tabs | `%LOCALAPPDATA%\io.github.partilian.ferrit` |
 | Passwords | Windows Credential Manager |
 
+If there is a folder `ferrit-data` next to a portable `ferrit.exe`, everything but the passwords is in
+that folder.
+
 The history and the tabs are plain text. If you type a password into a statement, it stays there
 until you clear the history and delete it from the tab.
 
@@ -429,14 +445,14 @@ Connections, tabs and history stay. Other windows of Ferrit have to be closed fi
 application data" it also deletes your connections, history, tabs and saved passwords.
 For a copy from the zip file, first delete your connections in Ferrit, which deletes their passwords
 too. Then close it, and delete its folder and the two folders from
-[Where your data is](#where-your-data-is).
+[Where your data is](#where-your-data-is), or `ferrit-data` if you have created it.
 
 ## Troubleshooting
 
-**The program does not start.** With a copy from the zip file, check that `WebView2Loader.dll` is next to
-`ferrit.exe`, and that you have unpacked the file instead of starting the program inside it. Ferrit needs the
+**The program does not start.** Ferrit needs the
 [WebView2 Runtime](https://developer.microsoft.com/microsoft-edge/webview2/), which Windows 11
-has.
+has. If Windows says that `WebView2Loader.dll` was not found, you have version 1.1.0 or older: it
+needs this file from the zip file next to it. Newer versions are a single file.
 
 **"No connection could be made because the target machine actively refused it".** Nothing listens at
 this host and port. Check both, and whether the server accepts connections from other computers.
@@ -466,4 +482,3 @@ and data that you do not want to make public.
 
 - Run on macOS or Linux. The code is written with them in mind, but nobody has tried.
 - Connect through an SSH tunnel. Open the tunnel yourself and connect to `localhost`.
-- Measure plans of Oracle.

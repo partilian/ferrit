@@ -1,6 +1,7 @@
+mod plan;
 mod source;
 
-use anyhow::{Context, Result, anyhow, bail, ensure};
+use anyhow::{Context, Error, Result, anyhow, bail, ensure};
 use ferrit_driver::{
     Activity, Column, Done, Driver, EditTarget, Flow, Kind, Lock, Object, Peer, ObjectKind, Origin, Parameter, Routine, Row, Session, Sink, Table, TableColumn,
     Target, hex,
@@ -80,6 +81,9 @@ impl Driver for Oracle {
         }))
     }
 }
+
+/// How the library begins its error about a type that it does not know.
+const UNREADABLE: &str = "unsupported Oracle type";
 
 struct Open {
     db: Arc<Connection>,
@@ -173,7 +177,6 @@ impl Open {
     }
 
     fn query(&mut self, sql: &str, sink: &mut dyn Sink) -> Result<Done> {
-        const UNREADABLE: &str = "unsupported Oracle type";
         let size = sink.page_size();
         let array = size.clamp(1, 1000) as u32;
         let db = self.db.clone();
@@ -304,12 +307,26 @@ impl Open {
     fn explain(&self, sql: &str, id: &str) -> Result<Plan> {
         self.db.execute(&format!("EXPLAIN PLAN SET STATEMENT_ID = '{id}' FOR {sql}"), &[])?;
         let steps = "SELECT id, parent_id, operation, options, object_owner, object_name, object_alias, cost, cardinality, bytes,
-                            time, partition_start, partition_stop, access_predicates, filter_predicates
+                            time, partition_start, partition_stop, access_predicates, filter_predicates, other_xml
                      FROM plan_table WHERE statement_id = :1 ORDER BY id";
+        let nodes = self.steps(steps, &[&id], false)?;
+        let text = self.lines("SELECT plan_table_output FROM TABLE(dbms_xplan.display('PLAN_TABLE', :1, 'ALL'))", &[&id])?;
+        Ok(Plan { nodes, text, ..Plan::default() })
+    }
+
+    fn lines(&self, sql: &str, values: &[&dyn ToSql]) -> Result<String> {
+        let lines = self.db.query_as::<Text>(sql, values)?.collect::<oracle::Result<Vec<_>>>()?;
+        Ok(lines.into_iter().map(Option::unwrap_or_default).collect::<Vec<_>>().join("\n"))
+    }
+
+    /// Reads the steps of a plan. Measured ones have six more columns.
+    fn steps(&self, sql: &str, values: &[&dyn ToSql], measured: bool) -> Result<Vec<Node>> {
         let mut rows = Vec::new();
-        for row in self.db.query(steps, &[&id])? {
+        let mut active = Vec::new();
+        for row in self.db.query(sql, values)? {
             let row = row?;
             let text = |i: usize| row.get::<_, Text>(i);
+            let number = |i: usize| row.get::<_, Option<f64>>(i);
             let mut title = text(2)?.unwrap_or_default();
             if let Some(options) = text(3)? {
                 title.push_str(&format!(" {options}"));
@@ -324,13 +341,84 @@ impl Open {
                     notes.push((name.to_string(), value));
                 }
             }
-            let node = Node { title, cost: row.get::<_, Option<f64>>(7)?, rows: row.get::<_, Option<f64>>(8)?, notes, ..Node::default() };
+            if let Some(more) = text(15)? {
+                active.extend(plan::active(&more));
+            }
+            let mut node = Node { title, cost: number(7)?, rows: number(8)?, ..Node::default() };
+            if measured {
+                let runs = number(16)?.unwrap_or_default();
+                // Oracle expects rows per run, but counts those of all runs
+                if runs > 1.0 {
+                    node.rows = node.rows.map(|rows| rows * runs);
+                    notes.push(("Runs".into(), runs.to_string()));
+                }
+                node.actual_rows = Some(number(17)?.unwrap_or_default());
+                node.ms = Some(number(18)?.unwrap_or_default() / 1000.0);
+                for (i, name) in [(19, "Blocks read from memory"), (20, "Blocks read from disk"), (21, "Blocks written to disk")] {
+                    if let Some(value) = number(i)?.filter(|value| *value > 0.0) {
+                        notes.push((name.into(), value.to_string()));
+                    }
+                }
+            }
+            node.notes = notes;
             rows.push((row.get::<_, i64>(0)?, row.get::<_, Option<i64>>(1)?, node));
         }
-        let lines = self.db.query_as::<Text>("SELECT plan_table_output FROM TABLE(dbms_xplan.display('PLAN_TABLE', :1, 'ALL'))", &[&id])?;
-        let lines = lines.collect::<oracle::Result<Vec<_>>>()?;
-        let text = lines.into_iter().map(Option::unwrap_or_default).collect::<Vec<_>>().join("\n");
-        Ok(Plan { nodes: tree(rows), text, ..Plan::default() })
+        Ok(tree(plan::only_active(rows, &active)))
+    }
+
+    /// Runs the statement and reads what each step did. The caller undoes its changes.
+    fn measure(&self, sql: &str) -> Result<Plan> {
+        // Asks first whether the user may see the result, so that nothing runs in vain
+        let level = "SELECT value FROM v$parameter WHERE name = 'statistics_level' AND NOT EXISTS
+                         (SELECT 1 FROM v$session s, v$sql q, v$sql_plan_statistics_all p
+                          WHERE s.sid = -1 AND q.sql_id = s.prev_sql_id AND p.sql_id = q.sql_id)";
+        let level = self.db.query_row_as::<String>(level, &[]).context(
+            "measuring needs a right to read V$SESSION, V$SQL, V$SQL_PLAN_STATISTICS_ALL and V$PARAMETER, such as the role SELECT_CATALOG_ROLE",
+        )?;
+        // A text that never ran before has counters of this run only, those of parallel workers too
+        let number = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH)?.as_nanos();
+        let mark = format!("/* ferrit {number} */");
+        // The line break ends a comment at the end of the statement
+        let marked = format!("{sql}\n{mark}");
+        self.db.execute("ALTER SESSION SET STATISTICS_LEVEL = ALL", &[])?;
+        let found = self.run_through(&marked).and_then(|()| {
+            let last = "SELECT q.sql_id, q.child_number FROM v$session s JOIN v$sql q ON q.sql_id = s.prev_sql_id AND q.child_number = s.prev_child_number
+                        WHERE s.sid = sys_context('USERENV', 'SID') AND INSTR(q.sql_fulltext, :1) > 0";
+            let found = self.db.query_as::<(String, i64)>(last, &[&mark])?.next();
+            found.context("Oracle has not kept the counters of the statement. Try again")?.map_err(Error::from)
+        });
+        let restored = self.db.execute(&format!("ALTER SESSION SET STATISTICS_LEVEL = {level}"), &[]);
+        let (id, child) = found?;
+        restored?;
+        let steps = "SELECT id, parent_id, operation, options, object_owner, object_name, object_alias, cost, cardinality, bytes,
+                            time, partition_start, partition_stop, access_predicates, filter_predicates, other_xml,
+                            starts, output_rows, elapsed_time, cr_buffer_gets + cu_buffer_gets, disk_reads, disk_writes
+                     FROM v$sql_plan_statistics_all WHERE sql_id = :1 AND child_number = :2 ORDER BY id";
+        let nodes = self.steps(steps, &[&id, &child], true)?;
+        ensure!(!nodes.is_empty(), "Oracle has not kept the counters of the statement. Try again");
+        let text = self.lines("SELECT plan_table_output FROM TABLE(dbms_xplan.display_cursor(:1, :2, 'ALLSTATS ALL'))", &[&id, &child])?;
+        Ok(Plan { nodes, text, measured: true, notes: Vec::new() })
+    }
+
+    /// Runs a statement up to its last row, without keeping any.
+    fn run_through(&self, sql: &str) -> Result<()> {
+        const ARRAY: u32 = 1000;
+        let mut statement = self.db.statement(sql).fetch_array_size(ARRAY).prefetch_rows(ARRAY).build()?;
+        if !statement.is_query() {
+            return Ok(statement.execute(&[])?);
+        }
+        let rows = match statement.query(&[]) {
+            Err(error) if error.to_string().contains(UNREADABLE) => {
+                let (text, _) = self.as_texts(sql)?;
+                statement = self.db.statement(&text).fetch_array_size(ARRAY).prefetch_rows(ARRAY).build()?;
+                statement.query(&[])?
+            }
+            result => result?,
+        };
+        for row in rows {
+            row?;
+        }
+        Ok(())
     }
 }
 
@@ -615,14 +703,23 @@ impl Session for Open {
     }
 
     fn plan(&mut self, sql: &str, measure: bool) -> Result<Plan> {
-        ensure!(!measure, "Ferrit cannot measure plans of Oracle yet");
         ensure!(source::is_single(sql), "a plan is made for one statement at a time");
+        if measure {
+            let first = words(sql, Kind::Oracle).into_iter().next().unwrap_or_default();
+            ensure!(
+                matches!(first.as_str(), "select" | "with" | "insert" | "update" | "delete" | "merge"),
+                "in Oracle Ferrit measures only queries, INSERT, UPDATE, DELETE and MERGE, because other statements cannot be rolled back"
+            );
+        }
         // The steps go into a table, which counts as a change of the transaction
         let was_open = self.in_transaction();
         if was_open {
             self.db.execute("SAVEPOINT ferrit_plan", &[])?;
+        } else if measure && self.read_only {
+            self.db.rollback()?;
+            self.db.execute("SET TRANSACTION READ ONLY", &[])?;
         }
-        let plan = self.explain(sql, "ferrit");
+        let plan = if measure { self.measure(sql) } else { self.explain(sql, "ferrit") };
         if was_open {
             self.db.execute("ROLLBACK TO SAVEPOINT ferrit_plan", &[])?;
         } else {
