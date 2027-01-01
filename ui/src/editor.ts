@@ -7,6 +7,7 @@ import { EditorState } from '@codemirror/state'
 import { EditorView, drawSelection, highlightActiveLine, highlightActiveLineGutter, keymap, lineNumbers, placeholder } from '@codemirror/view'
 import { tags } from '@lezer/highlight'
 import type { Kind, Snippet, Table } from './api'
+import { el } from './dom'
 import { inText, namesAt, written } from './names'
 
 const colors = HighlightStyle.define([
@@ -81,10 +82,14 @@ export class Editor {
   /** Set while a tab is shown. */
   catalog: Catalog | null = null
   snippets: Snippet[] = []
+  /** The keys that run a statement, or an empty text. */
+  runKeys = ''
 
   constructor(parent: HTMLElement, private changed: () => void) {
     this.view = new EditorView({ parent, state: this.create('', 'postgres') })
   }
+
+  private get hint() { return `Write SQL here. ${this.runKeys || '"Run"'} runs the statement under the cursor.` }
 
   create(text: string, kind: Kind) {
     const words = keywordCompletionSource(dialects[kind])
@@ -110,10 +115,10 @@ export class Editor {
         lineNumbers(), highlightActiveLineGutter(), highlightActiveLine(), history(), drawSelection(),
         indentOnInput(), bracketMatching(), closeBrackets(), autocompletion({ icons: false, override: sources }), highlightSelectionMatches(),
         syntaxHighlighting(colors),
-        placeholder('Write SQL here. Ctrl+Enter runs the statement under the cursor.'),
+        placeholder(() => el('span', {}, this.hint)),
         sql({ dialect: dialects[kind] }),
         keymap.of([...closeBracketsKeymap, ...defaultKeymap.filter(k => k.key !== 'Mod-Enter'), ...searchKeymap, ...historyKeymap, ...completionKeymap, indentWithTab]),
-        EditorView.contentAttributes.of({ 'aria-label': 'SQL editor' }),
+        EditorView.contentAttributes.of(() => ({ 'aria-label': 'SQL editor', 'aria-placeholder': this.hint })),
         EditorView.updateListener.of(update => { if (update.docChanged) this.changed() }),
       ],
     })

@@ -79,6 +79,7 @@ its connections first, which deletes their passwords, then its folder,
   waits for whom. You can stop a statement or end a session; Ferrit asks first.
 - **Comparison of two schemas**, also of different connections, with the lines that differ.
   "Open script" writes the statements that create what is missing.
+- **Settings**: light or dark, the font for SQL and values, and your own keyboard shortcuts.
 - **Snippets**: type `sel` or another short name and choose it, then go from one place to
   fill in to the next with `Tab`. You can change them and add your own.
 - **Transactions**: with "Commit after every statement" switched off, changes wait
@@ -107,6 +108,9 @@ its connections first, which deletes their passwords, then its folder,
 | `Ctrl+Shift+F` | Format the selection, or everything |
 | `Ctrl+T`, `Ctrl+W`, `Ctrl+Shift+T` | New tab, close it, open the last closed one again |
 | `Ctrl+Tab`, `Ctrl+Shift+Tab` | Next and previous tab |
+
+These are the defaults. The settings have a list, "Keyboard shortcuts", where you can change those that
+work in the whole window.
 
 ## Protection against mistakes
 

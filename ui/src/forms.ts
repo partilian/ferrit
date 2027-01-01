@@ -2,6 +2,7 @@ import { open as chooseFile, save } from '@tauri-apps/plugin-dialog'
 import { api, type Connection, type Kind, type Format, type Settings, type Ssl, type Statement } from './api'
 import { dialog, el } from './dom'
 import type { Step } from './edits'
+import { ACTIONS, type Action, type Keys, actionOf, chordOf, keysOf, objection, withKeys } from './keys'
 import { look } from './update'
 
 export const COLORS: [string, string][] = [
@@ -121,8 +122,63 @@ export function editConnection(old: Connection | null, folders: string[]): Promi
   })
 }
 
-export function editSettings(old: Settings): Promise<Settings | undefined> {
+/** A list of all actions with a button for each. A click on it waits for the new keys. */
+function keyList(old: Keys): { box: HTMLElement; read: () => Keys } {
+  let keys = old
+  let waiting: Action | undefined
+  const message = el('p', { className: 'message', role: 'status', 'data-state': 'bad' })
+  const rows = ACTIONS.map(([id, label, standard]) => {
+    const button = el('button', { type: 'button', className: 'keys' })
+    const reset = el('button', { type: 'button', title: `Back to ${standard}`, 'aria-label': `${label}: back to ${standard}`, onclick: () => { line.after(message); set(id, standard); button.focus() } }, 'Reset')
+    button.addEventListener('click', () => { waiting = id; message.textContent = ''; line.after(message); draw() })
+    button.addEventListener('blur', () => { if (waiting === id) { waiting = undefined; draw() } })
+    button.addEventListener('keydown', e => {
+      if (waiting !== id || ['Control', 'Shift', 'Alt', 'AltGraph', 'Meta'].includes(e.key)) return
+      // Goes on to the next button, as everywhere
+      if (e.key === 'Tab' && !e.ctrlKey && !e.altKey) return
+      e.preventDefault()
+      e.stopPropagation()
+      if (e.key === 'Escape') { waiting = undefined; message.textContent = ''; draw() }
+      else if (e.key === 'Backspace' || e.key === 'Delete') set(id, '')
+      else {
+        const chord = e.getModifierState('AltGraph') ? undefined : chordOf(e)
+        if (chord) set(id, chord)
+        else message.textContent = 'This key cannot be used.'
+      }
+    })
+    const line = el('div', { className: 'key-line' }, el('span', {}, label), reset, button)
+    return { id, label, button, reset, line }
+  })
+  const draw = () => {
+    for (const { id, label, button, reset } of rows) {
+      const chord = keysOf(id, keys)
+      button.textContent = waiting === id ? 'Press the keys' : chord || 'None'
+      button.classList.toggle('waiting', waiting === id)
+      button.setAttribute('aria-label', `${label}: ${button.textContent}`)
+      reset.hidden = keys[id] === undefined
+    }
+  }
+  const set = (id: Action, chord: string) => {
+    const other = actionOf(chord, keys)
+    const problem = other && other !== id ? `${chord} is already used for "${ACTIONS.find(([a]) => a === other)![1]}".` : chord ? objection(chord) : undefined
+    message.textContent = problem ?? ''
+    if (problem) return
+    keys = withKeys(keys, id, chord)
+    waiting = undefined
+    draw()
+  }
+  draw()
+  const box = el('details', { className: 'key-list' }, el('summary', {}, 'Keyboard shortcuts'),
+    el('small', {}, 'Click on the keys and press others. Backspace removes them, Esc leaves them as they are.'), ...rows.map(row => row.line))
+  return { box, read: () => keys }
+}
+
+export async function editSettings(old: Settings): Promise<Settings | undefined> {
+  const installed = await api.fonts().catch((): string[] => [])
   return dialog('Settings', close => {
+    const names = old.font && !installed.includes(old.font) ? [old.font, ...installed] : installed
+    const face = select([['', 'Standard'], ...names.map((name): [string, string] => [name, installed.includes(name) ? name : `${name}, not installed`])], old.font)
+    const keys = keyList(old.keys)
     const theme = select([['system', 'Same as Windows'], ['light', 'Light'], ['dark', 'Dark']], old.theme)
     const font = el('input', { type: 'number', min: '10', max: '28', value: String(old.font_size), required: true })
     const page = el('input', { type: 'number', min: '50', max: '10000', value: String(old.page_size), required: true })
@@ -145,17 +201,18 @@ export function editSettings(old: Settings): Promise<Settings | undefined> {
     const submit = async (e: Event) => {
       e.preventDefault()
       const settings: Settings = {
-        theme: theme.value as Settings['theme'], font_size: Number(font.value), page_size: Number(page.value), oracle_client: client.value.trim(), check_updates: updates.checked,
+        theme: theme.value as Settings['theme'], font: face.value, font_size: Number(font.value), page_size: Number(page.value), oracle_client: client.value.trim(), check_updates: updates.checked, keys: keys.read(),
       }
       try { await api.saveSettings(settings); close(settings) } catch (error) { message.textContent = String(error) }
     }
     const clientField = field('Oracle Instant Client', client)
     clientField.append(browse, el('small', {}, 'Leave it empty if the client is in PATH. A change needs a restart of Ferrit once Oracle was used.'))
     return [el('form', { onsubmit: submit },
-      field('Theme', theme), field('Font size in the editor', font),
+      field('Theme', theme),
+      el('div', { className: 'pair' }, field('Font for SQL and values', face), field('Font size in the editor', font)),
       field('Rows to load at a time', page, 'More rows follow when you scroll down.'), clientField,
       el('div', { className: 'field' }, el('span', {}, 'Updates'),
-        el('label', { className: 'check' }, updates, 'Ask GitHub for a new version at the start and once a day'), el('div', { className: 'version' }, version, check)), message,
+        el('label', { className: 'check' }, updates, 'Ask GitHub for a new version at the start and once a day'), el('div', { className: 'version' }, version, check)), keys.box, message,
       el('footer', {}, el('button', { type: 'button', onclick: () => close() }, 'Close'), el('button', { className: 'main' }, 'Save')))]
   })
 }

@@ -5,7 +5,7 @@ use anyhow::{Context, Result, anyhow, ensure};
 use ferrit_driver::Target;
 use rusqlite::{Connection as Db, OptionalExtension, params};
 use serde::{Deserialize, Serialize};
-use std::{path::Path, time::Duration};
+use std::{collections::BTreeMap, path::Path, time::Duration};
 
 const HISTORY_KEPT: i64 = 10_000;
 
@@ -58,17 +58,29 @@ const FIRST_SNIPPETS: [(&str, &str); 8] = [
 pub struct Settings {
     /// "system", "light" or "dark".
     pub theme: String,
+    /// Name of the font for SQL and values; empty for the one Ferrit chooses.
+    pub font: String,
     pub font_size: u32,
     pub page_size: u32,
     /// Folder of Oracle Instant Client; empty to search in PATH.
     pub oracle_client: String,
     /// Asks GitHub for a newer version at the start and once a day.
     pub check_updates: bool,
+    /// Keys that differ from the defaults, such as "run": "F9". The window knows the actions.
+    pub keys: BTreeMap<String, String>,
 }
 
 impl Default for Settings {
     fn default() -> Self {
-        Self { theme: "system".into(), font_size: 14, page_size: 500, oracle_client: String::new(), check_updates: true }
+        Self {
+            theme: "system".into(),
+            font: String::new(),
+            font_size: 14,
+            page_size: 500,
+            oracle_client: String::new(),
+            check_updates: true,
+            keys: BTreeMap::new(),
+        }
     }
 }
 
@@ -227,6 +239,14 @@ impl Store {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn settings_of_older_versions() {
+        let old = r#"{"theme":"dark","font_size":16,"page_size":200,"oracle_client":"","check_updates":false}"#;
+        let settings: Settings = serde_json::from_str(old).unwrap();
+        assert_eq!(settings, Settings { theme: "dark".into(), font_size: 16, page_size: 200, check_updates: false, ..Settings::default() });
+        assert!(settings.font.is_empty() && settings.keys.is_empty());
+    }
 
     #[test]
     fn snippets() {

@@ -9,12 +9,12 @@
 <main>
   <nav id="side" aria-label="Connections">
     <div class="side-head" data-tauri-drag-region="deep">
-      <button id="side-hide" class="round" data-icon="sidebar" aria-label="Hide sidebar" title="Hide sidebar (Ctrl+B)"></button>
+      <button id="side-hide" class="round" data-icon="sidebar" aria-label="Hide sidebar" title="Hide sidebar" data-keys="sidebar"></button>
       <span class="gap"></span>
       <button id="settings" class="round" data-icon="settings" aria-label="Settings" title="Settings"></button>
       <button id="add" class="round" data-icon="plus" aria-label="New connection" title="New connection"></button>
     </div>
-    <input id="tree-search" type="search" placeholder="Search tables and code" aria-label="Search tables and code" title="Looks through the shown schemas of all open connections (Ctrl+K)" spellcheck="false" autocomplete="off">
+    <input id="tree-search" type="search" placeholder="Search tables and code" aria-label="Search tables and code" title="Looks through the shown schemas of all open connections" data-keys="search" spellcheck="false" autocomplete="off">
     <h2 id="tree-title">Connections</h2>
     <div id="tree" role="tree" aria-label="Connections and schemas"></div>
     <div id="side-tools">
@@ -29,12 +29,12 @@
   <section id="work">
     <header id="bar" data-tauri-drag-region="deep">
       <div id="tools">
-        <button id="side-show" class="round" data-icon="sidebar" aria-label="Show sidebar" title="Show sidebar (Ctrl+B)" hidden></button>
+        <button id="side-show" class="round" data-icon="sidebar" aria-label="Show sidebar" title="Show sidebar" data-keys="sidebar" hidden></button>
         <div id="where"><h1 id="where-name">Not connected</h1><div id="where-server"></div></div>
         <label id="schema-label" hidden>Schema <select id="schema"></select></label>
         <div class="pill" role="group" aria-label="Statement">
-          <button id="explain" class="round" data-icon="plan" aria-label="Plan" title="Plan: shows how the database is going to run the statement under the cursor (Ctrl+E)"></button>
-          <button id="format" class="round" data-icon="format" aria-label="Format" title="Format: arranges the selected statements, or all of them (Ctrl+Shift+F)"></button>
+          <button id="explain" class="round" data-icon="plan" aria-label="Plan" title="Plan: shows how the database is going to run the statement under the cursor" data-keys="explain"></button>
+          <button id="format" class="round" data-icon="format" aria-label="Format" title="Format: arranges the selected statements, or all of them" data-keys="format"></button>
           <button id="export" class="round" data-icon="export" aria-label="Export" title="Export: saves all rows of the result in a file"></button>
         </div>
         <div class="pill" role="group" aria-label="Transaction">
@@ -42,9 +42,9 @@
           <button id="commit" title="Keeps the changes of the open transaction">Commit</button>
         </div>
         <div class="pill" role="group" aria-label="Run">
-          <button id="cancel" class="round" data-icon="stop" aria-label="Cancel" title="Cancel: stops the running statement (Ctrl+.)"></button>
-          <button id="run-all" class="round" data-icon="script" aria-label="Run script" title="Run script: runs all statements one after another (F5)"></button>
-          <button id="run" class="main" data-icon="run" title="Runs the selection or the statement under the cursor (Ctrl+Enter)">Run</button>
+          <button id="cancel" class="round" data-icon="stop" aria-label="Cancel" title="Cancel: stops the running statement" data-keys="cancel"></button>
+          <button id="run-all" class="round" data-icon="script" aria-label="Run script" title="Run script: runs all statements one after another" data-keys="run-all"></button>
+          <button id="run" class="main" data-icon="run" title="Runs the selection or the statement under the cursor" data-keys="run">Run</button>
         </div>
       </div>
       <div id="caption" role="group" aria-label="Window">
@@ -68,7 +68,7 @@
         <span class="gap"></span>
         <span id="status" role="status"></span>
         <button id="add-row" class="round" type="button" data-icon="plus" aria-label="Add row" title="Adds a row to the table (Insert)" hidden></button>
-        <input id="filter" type="search" placeholder="Filter rows" aria-label="Filter rows" title="Shows only rows with this text (Ctrl+Shift+L)" spellcheck="false" autocomplete="off" hidden>
+        <input id="filter" type="search" placeholder="Filter rows" aria-label="Filter rows" title="Shows only rows with this text" data-keys="filter" spellcheck="false" autocomplete="off" hidden>
       </div>
       <div id="edit-bar" hidden></div>
       <div id="view-bar" hidden></div>

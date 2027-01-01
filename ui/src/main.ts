@@ -9,6 +9,7 @@ import { format } from './format'
 import { Grid } from './grid'
 import { drawIcons, icon } from './icons'
 import { type Entry, openMenu } from './menu'
+import { type Action, actionOf, chordOf, keysOf, reloads } from './keys'
 import { namesAt, quoted, written } from './names'
 import { drawPlan } from './plan'
 import { type ComparePlace, comparePage } from './compare'
@@ -304,8 +305,8 @@ function drawSheets() {
     onkeydown: (e: Event) => { if ((e as KeyboardEvent).key === 'Enter' && e.target === e.currentTarget) showSheet(sheet) },
     onauxclick: (e: Event) => { if ((e as MouseEvent).button === 1) void closeSheet(sheet) },
   }, el('span', {}, sheet.title), ...(sheet.busy ? [el('small', {}, 'running')] : sheet.transaction ? [el('small', {}, 'not committed')] : []),
-  el('button', { type: 'button', 'aria-label': `Close ${sheet.title}`, title: 'Close (Ctrl+W)', onclick: (e: Event) => { e.stopPropagation(); void closeSheet(sheet) } }, '×')))
-  if (desk) nodes.push(el('button', { id: 'add-sheet', type: 'button', 'aria-label': 'New tab', title: 'New tab (Ctrl+T)', onclick: () => addSheet() }, '+') as unknown as HTMLDivElement)
+  el('button', { type: 'button', 'aria-label': `Close ${sheet.title}`, title: withKeysOf('Close', 'close-tab'), onclick: (e: Event) => { e.stopPropagation(); void closeSheet(sheet) } }, '×')))
+  if (desk) nodes.push(el('button', { id: 'add-sheet', type: 'button', 'aria-label': 'New tab', title: withKeysOf('New tab', 'new-tab'), onclick: () => addSheet() }, '+') as unknown as HTMLDivElement)
   $('sheets').replaceChildren(...nodes)
 }
 
@@ -1085,7 +1086,22 @@ function apply(next: Settings) {
   settings = next
   document.documentElement.dataset.theme = next.theme
   document.documentElement.style.setProperty('--editor-size', `${next.font_size}px`)
+  if (next.font) document.documentElement.style.setProperty('--mono', `${JSON.stringify(next.font)}, "Cascadia Mono", Consolas, monospace`)
+  else document.documentElement.style.removeProperty('--mono')
+  for (const node of document.querySelectorAll<HTMLElement>('[data-keys]')) {
+    node.dataset.title ??= node.title
+    node.title = withKeysOf(node.dataset.title, node.dataset.keys as Action)
+  }
+  editor.runKeys = keysOf('run', next.keys)
+  // The editor shows the keys too, and measures its letters anew
+  editor.view.setState(editor.view.state)
   editor.view.requestMeasure()
+}
+
+/** A hint with the keys of an action behind it. */
+function withKeysOf(text: string, action: Action): string {
+  const chord = keysOf(action, settings.keys)
+  return chord ? `${text} (${chord})` : text
 }
 
 function splitter(id: string, variable: string, value: (e: PointerEvent) => number) {
@@ -1148,7 +1164,7 @@ $('add').addEventListener('click', () => void edit(null))
 $('export').addEventListener('click', () => void exportResult())
 $('format').addEventListener('click', () => void formatText())
 $('schema').addEventListener('change', e => void useSchema((e.target as HTMLSelectElement).value))
-$('settings').addEventListener('click', async () => { const next = await editSettings(settings); if (next) apply(next) })
+$('settings').addEventListener('click', async () => { const next = await editSettings(settings); if (next) { apply(next); draw() } })
 $('tabs').addEventListener('click', e => { const next = (e.target as HTMLElement).dataset.tab; if (next) showTab(next as Tab) })
 $('history-search').addEventListener('submit', e => e.preventDefault())
 $('history-text').addEventListener('input', () => void loadHistory())
@@ -1158,25 +1174,32 @@ $('history-clear').addEventListener('click', async () => {
   await api.clearHistory()
   await loadHistory()
 })
+const turn = (by: number) => { if (desk) showSheet(desk.sheets.at((desk.sheets.indexOf(desk.sheet) + by) % desk.sheets.length)!) }
+const acts: Record<Action, () => void> = {
+  'run': () => void runCursor(),
+  'run-all': () => void runScript(),
+  'explain': () => void explainCursor(),
+  'cancel': () => void cancel(),
+  'format': () => void formatText(),
+  'search': () => { showSide(true); treeSearch.select() },
+  'filter': () => { if (desk?.sheet.columns.length) { showTab('result'); filter.select() } },
+  'sidebar': () => showSide(document.body.classList.contains('no-side')),
+  'new-tab': () => { addSheet() },
+  'close-tab': () => { if (desk) void closeSheet(desk.sheet) },
+  'reopen-tab': () => { reopenSheet() },
+  'next-tab': () => turn(1),
+  'previous-tab': () => turn(-1),
+}
 // Before the editor, which has its own meaning for some of these keys
 addEventListener('keydown', e => {
-  if (document.querySelector('dialog')) return
-  if (e.ctrlKey && e.key === 'Enter') void runCursor()
-  else if (e.key === 'F5') void runScript()
-  else if (e.ctrlKey && e.code === 'KeyE') void explainCursor()
-  else if (e.ctrlKey && e.code === 'KeyB') showSide(document.body.classList.contains('no-side'))
-  else if (e.ctrlKey && !e.shiftKey && e.code === 'KeyK') { showSide(true); treeSearch.select() }
-  else if (e.ctrlKey && e.shiftKey && e.code === 'KeyL') { if (desk?.sheet.columns.length) { showTab('result'); filter.select() } }
-  else if (e.ctrlKey && e.key === '.') void cancel()
-  else if (e.ctrlKey && e.shiftKey && e.code === 'KeyF') void formatText()
-  else if (e.ctrlKey && e.shiftKey && e.code === 'KeyT') reopenSheet()
-  else if (e.ctrlKey && e.code === 'KeyT') addSheet()
-  else if (e.ctrlKey && e.code === 'KeyW') { if (desk) void closeSheet(desk.sheet) }
-  else if (e.ctrlKey && e.key === 'Tab') { if (desk) showSheet(desk.sheets.at((desk.sheets.indexOf(desk.sheet) + (e.shiftKey ? -1 : 1)) % desk.sheets.length)!) }
+  // AltGr writes signs
+  const chord = e.getModifierState('AltGraph') ? undefined : chordOf(e)
+  if (document.querySelector('dialog')) { if (reloads(chord)) e.preventDefault(); return }
+  const action = actionOf(chord, settings.keys)
+  if (action) acts[action]()
   // Would mark the texts of the whole window; the table marks its cells by itself
-  else if (e.ctrlKey && e.code === 'KeyA' && !(e.target as HTMLElement).closest('input, .cm-editor, #result')) {}
-  // A reload would lose the open sessions
-  else if (!(e.ctrlKey && e.code === 'KeyR')) return
+  else if (chord === 'Ctrl+A' && !(e.target as HTMLElement).closest('input, .cm-editor, #result')) {}
+  else if (!reloads(chord)) return
   e.preventDefault()
   e.stopPropagation()
 }, true)

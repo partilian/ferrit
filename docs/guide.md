@@ -38,7 +38,7 @@ You need Windows 11, 64-bit. Rights of an administrator are not needed.
 [release page](https://github.com/partilian/ferrit/releases/latest), or use PowerShell.
 
 ```
-Invoke-WebRequest https://github.com/partilian/ferrit/releases/download/v1.2.0/ferrit-1.2.0-x86_64-setup.exe -OutFile ferrit-setup.exe
+Invoke-WebRequest https://github.com/partilian/ferrit/releases/download/v1.3.0/ferrit-1.3.0-x86_64-setup.exe -OutFile ferrit-setup.exe
 Get-FileHash ferrit-setup.exe
 .\ferrit-setup.exe
 ```
@@ -349,8 +349,11 @@ SELECT ${column}, count(*) FROM ${table} GROUP BY ${column};
 **History** has the last 10,000 statements with their time, duration and errors. Search in it, and
 put a statement back into the editor with "Insert".
 
-The sign with the two sliders opens the **settings**: light or dark, the size of the text, the
-number of rows that are read at once, and the folder of the Oracle client.
+The sign with the two sliders opens the **settings**: light or dark, the font and its size, the
+number of rows that are read at once, the folder of the Oracle client, and the keyboard shortcuts.
+
+The list of fonts has all fonts on your computer whose letters have the same width. The font counts
+for the editor, the table, plans and definitions; the size only for the editor.
 
 ## Keys
 
@@ -370,6 +373,17 @@ number of rows that are read at once, and the folder of the Oracle client.
 | `Ctrl+T`, `Ctrl+W` | New tab, close it |
 | `Ctrl+Shift+T` | Open the last closed tab again |
 | `Ctrl+Tab`, `Ctrl+Shift+Tab` | Next and previous tab |
+
+**Other keys.** Open "Keyboard shortcuts" in the settings, click on the keys of an action and press
+the ones you want. `Backspace` removes them, `Esc` leaves them as they were, and "Reset" brings the
+default back. Nothing changes until you press "Save".
+
+![The list of keyboard shortcuts in the settings](images/keys.png)
+
+- Use `Ctrl` or `Alt` with another key, or one of the keys `F1` to `F24`. `Ctrl+Alt` does not work,
+  because it is `AltGr` on many keyboards.
+- Ferrit says so if the keys belong to another action, or to the editor, such as `Ctrl+C`.
+- `Ctrl+Space` and the keys of the table, such as `F2` and `Insert`, cannot be changed.
 
 ## About each database
 

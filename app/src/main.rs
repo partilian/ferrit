@@ -4,6 +4,7 @@ use ferrit_core::{
     Activity, Answer, Column, Connection, EditTarget, Exported, Format, HistoryEntry, Kind, Object, ObjectKind, Opened, Origin, Plan, Routine, Row, RowChange, SavedRows, Settings, Snippet, Statement, Table,
     TableColumn, Workbench,
 };
+mod fonts;
 #[cfg(all(windows, target_env = "gnu"))]
 mod loader;
 mod update;
@@ -215,6 +216,12 @@ async fn save_settings(bench: Bench<'_>, settings: Settings) -> Reply<()> {
     wait(bench, move |b| b.save_settings(&settings)).await
 }
 
+/// Names of fonts for the editor.
+#[tauri::command]
+async fn fonts(bench: Bench<'_>) -> Reply<Vec<String>> {
+    wait(bench, |_| Ok(fonts::monospaced())).await
+}
+
 /// The whole window is in English, so the messages of Windows inside it should be too,
 /// such as those about a failed connection. On other systems they are English already.
 fn speak_english() {
@@ -292,7 +299,7 @@ fn main() {
         })
         .invoke_handler(tauri::generate_handler![
             split, connections, save_connection, delete_connection, test_connection, open, close, open_tab, close_tab,
-            run, more, cancel, in_transaction, catalog, export, commit, rollback, schemas, use_schema, objects, table_columns, ddl, routines, edit_target, save_rows, plan, activity, stop_session, snippets, save_snippet, delete_snippet, history, clear_history, settings, save_settings,
+            run, more, cancel, in_transaction, catalog, export, commit, rollback, schemas, use_schema, objects, table_columns, ddl, routines, edit_target, save_rows, plan, activity, stop_session, snippets, save_snippet, delete_snippet, history, clear_history, settings, save_settings, fonts,
             update::about, update::check_update, update::download_update, update::install_update, update::open_release_page
         ])
         .run(context);

@@ -5,7 +5,7 @@
   "scripts": {
     "dev": "vite",
     "build": "tsc && vite build",
-    "test": "node --test src/names.test.ts src/calls.test.ts src/plan.test.ts src/view.test.ts src/diff.test.ts src/edits.test.ts"
+    "test": "node --test src/names.test.ts src/calls.test.ts src/plan.test.ts src/view.test.ts src/diff.test.ts src/edits.test.ts src/keys.test.ts"
   },
   "dependencies": {
     "@codemirror/autocomplete": "^6.20.4",
