@@ -301,6 +301,9 @@ and is dropped again, and so is anything of the user that already has such a nam
 $env:FERRIT_TEST_ORACLE_CLIENT = 'C:\instantclient_23_0'; $env:FERRIT_TEST_ORACLE = 'C:\oracle.txt'; cargo test -p ferrit-oracle
 ```
 
+GitHub runs the tests after every push to `main` and for every pull request, with real servers for
+PostgreSQL, MySQL and MariaDB, and builds the program. Those for Oracle are run by hand.
+
 ## Code
 
 | Folder | Contents |

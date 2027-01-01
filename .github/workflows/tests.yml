@@ -1,0 +1,122 @@
+name: Tests
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  windows:
+    name: Windows
+    runs-on: windows-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 24
+          cache: npm
+          cache-dependency-path: ui/package-lock.json
+      # The toolchain that the releases are built with
+      - run: |
+          rustup toolchain install stable-x86_64-pc-windows-gnu --profile minimal
+          rustup default stable-x86_64-pc-windows-gnu
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+      - run: npm --prefix ui ci
+      - run: npm --prefix ui test
+      # The program contains the interface, so this comes before cargo
+      - run: npm --prefix ui run build
+      - run: cargo test --workspace --locked
+
+  release:
+    name: Release build
+    runs-on: windows-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 24
+          cache: npm
+          cache-dependency-path: ui/package-lock.json
+      - run: |
+          rustup toolchain install stable-x86_64-pc-windows-gnu --profile minimal
+          rustup default stable-x86_64-pc-windows-gnu
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+      # Also checks that ferrit.exe needs no other file
+      - run: .\build-release.ps1
+
+  # Without a server the tests of the drivers are skipped, so they get real ones here
+  servers:
+    name: ${{ matrix.name }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: PostgreSQL 19
+            image: postgres:19
+            port: 5432
+            health: pg_isready -h 127.0.0.1 -U postgres
+            package: ferrit-postgres
+            variable: FERRIT_TEST_PG
+            user: postgres
+          - name: MySQL 8.4
+            image: mysql:8.4
+            port: 3306
+            health: mysqladmin ping -h 127.0.0.1 -uroot -pferrit
+            package: ferrit-mysql
+            variable: FERRIT_TEST_MYSQL
+            user: root
+          - name: MariaDB 11.8
+            image: mariadb:11.8
+            port: 3306
+            health: healthcheck.sh --connect --innodb_initialized
+            package: ferrit-mysql
+            variable: FERRIT_TEST_MYSQL
+            user: root
+    services:
+      database:
+        image: ${{ matrix.image }}
+        # A database that exists only for this run
+        env:
+          POSTGRES_PASSWORD: ferrit
+          MYSQL_ROOT_PASSWORD: ferrit
+          MARIADB_ROOT_PASSWORD: ferrit
+        ports:
+          - ${{ matrix.port }}:${{ matrix.port }}
+        options: >-
+          --health-cmd "${{ matrix.health }}"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - run: |
+          rustup toolchain install stable --profile minimal
+          rustup default stable
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+      - run: env "$VARIABLE=127.0.0.1:$PORT:$DB_USER:ferrit" cargo test -p "$PACKAGE" --locked
+        env:
+          VARIABLE: ${{ matrix.variable }}
+          PORT: ${{ matrix.port }}
+          DB_USER: ${{ matrix.user }}
+          PACKAGE: ${{ matrix.package }}
